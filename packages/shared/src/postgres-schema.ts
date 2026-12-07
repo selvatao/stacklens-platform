@@ -825,7 +825,7 @@ export const playbooks = pgTable("playbooks", {
 
 export const recoveryExecutions = pgTable("recovery_executions", {
     id: serial("id").primaryKey(),
-    kind: text("kind").notNull().default("playbook"), // playbook | return_to_service
+    kind: text("kind").notNull().default("playbook"), // playbook | return_to_service | diagnostics | remote_session | proposal
     incidentId: integer("incident_id").references(() => incidents.id),
     kioskId: integer("kiosk_id").notNull().references(() => kiosks.id),
     storeId: integer("store_id").references(() => stores.id),
@@ -844,6 +844,7 @@ export const recoveryExecutions = pgTable("recovery_executions", {
     paymentWaitStartedAt: timestamp("payment_wait_started_at", { withTimezone: true }),
     result: text("result"),
     evidence: jsonb("evidence"),
+    checkType: text("check_type"), // proposals (phase 5b): the detection check re-run before the action
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
     incidentIdx: index("recovery_executions_incident_idx").on(t.incidentId),
@@ -955,6 +956,40 @@ export const featureSwitches = pgTable("feature_switches", {
     updatedBy: integer("updated_by").references(() => users.id),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Phase 5b: which incident types the investigator may propose kiosk actions for, and its proposals.
+export const investigatorTypes = pgTable("investigator_types", {
+    incidentType: text("incident_type").primaryKey(),
+    propose: boolean("propose").notNull().default(false),
+    gateMetAtSwitch: boolean("gate_met_at_switch"),
+    overrideReason: text("override_reason"),
+    updatedBy: integer("updated_by").references(() => users.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const investigationProposals = pgTable("investigation_proposals", {
+    id: serial("id").primaryKey(),
+    investigationId: integer("investigation_id").notNull().unique().references(() => investigations.id, { onDelete: "cascade" }),
+    incidentId: integer("incident_id").notNull().references(() => incidents.id, { onDelete: "cascade" }),
+    kioskId: integer("kiosk_id").references(() => kiosks.id, { onDelete: "set null" }),
+    incidentType: text("incident_type").notNull(),
+    action: text("action").notNull(), // restart_app | restart_spooler | clear_print_queue | store_staff_check | technician | none
+    reason: text("reason"),
+    steps: jsonb("steps").notNull().default([]),
+    status: text("status").notNull(), // none | advice | off | blocked | dry_run | approval_requested
+    blockReason: text("block_reason"),
+    checkType: text("check_type"),
+    playbookId: integer("playbook_id").references(() => playbooks.id),
+    executionId: integer("execution_id").references(() => recoveryExecutions.id),
+    decision: text("decision"), // advice only: accepted | declined
+    decidedBy: integer("decided_by").references(() => users.id),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decisionReason: text("decision_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+    incidentIdx: index("investigation_proposals_incident_idx").on(t.incidentId),
+    typeIdx: index("investigation_proposals_type_idx").on(t.incidentType, t.createdAt),
+}));
 
 // Phase 4d: authenticator secrets for the remote desktop step-up check.
 export const userMfa = pgTable("user_mfa", {

@@ -6,6 +6,7 @@ import { RecoveryError, requestDiagnostics } from "../services/recovery/recovery
 import { requestBrief } from "../services/incidents/brief.js";
 import { redactText } from "../services/redact.js";
 import { InvestigatorError, investigatorState, requestInvestigation } from "../services/incidents/investigator.js";
+import { ProposalError, decideAdvice, proposalsForIncident } from "../services/incidents/proposals.js";
 import { sessionsFor } from "../services/remote/remote-sessions.js";
 import { approveCloseoutDraft, draftCloseout, latestCloseoutDraft } from "../services/knowledge/drafts.js";
 import { KnowledgeError } from "../services/knowledge/knowledge.js";
@@ -261,9 +262,31 @@ async function investigationsFor(incidentId: number, userId: number | null) {
         [latest.id],
       )
     : { rows: [] as any[] };
-  const state = await investigatorState();
-  return { state: { enabled: state.enabled, env_on: state.env_on, key_set: state.key_set, switch_on: state.switch_on }, runs: v.rows, steps: steps.rows };
+  const [state, proposals] = await Promise.all([investigatorState(), proposalsForIncident(incidentId)]);
+  return { state: { enabled: state.enabled, env_on: state.env_on, key_set: state.key_set, switch_on: state.switch_on }, runs: v.rows, steps: steps.rows, proposals };
 }
+
+/** Accept or decline a store staff or technician proposal (phase 5b). Kiosk actions go through approvals. */
+router.post("/:id/proposals/:pid/decision", async (req, res) => {
+  const id = incidentId(req, res);
+  const pid = Number(req.params.pid);
+  if (!id) return;
+  const parsed = z.object({ accept: z.boolean(), reason: z.string().trim().max(300).optional() }).strict().safeParse(req.body ?? {});
+  if (!Number.isInteger(pid) || pid <= 0 || !parsed.success) {
+    res.status(400).json({ error: "Invalid decision" });
+    return;
+  }
+  try {
+    res.json(await decideAdvice(id, pid, parsed.data.accept, req.user?.id ?? null, parsed.data.reason ? redactText(parsed.data.reason) : undefined));
+  } catch (err) {
+    if (err instanceof ProposalError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    console.error("❌ [Incidents] Proposal decision failed:", err);
+    res.status(500).json({ error: "Failed to save the decision" });
+  }
+});
 
 /** Investigate: start a read-only AI investigation now. Any signed-in user may ask. */
 router.post("/:id/investigate", async (req, res) => {

@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ChevronDown, Compass, FileText, RefreshCw, Search, Stethoscope } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { authenticatedRequest } from "@/lib/auth";
+import { authManager, authenticatedRequest } from "@/lib/auth";
 
 // Remote support on the incident (kiosk self-healing POC, plan §6 phase 4): the AI incident brief,
 // the support snapshot with Refresh diagnostics, and the operator's confirmed outcome.
@@ -719,6 +719,7 @@ export interface InvestigationRun {
     classification: "L1" | "L2";
     next_step: { text: string; who: string; steps: number[] } | null;
     case_summary: string;
+    proposal?: { action: string; reason: string; steps: number[] };
     dropped_claims: number;
     thin: boolean;
   } | null;
@@ -738,6 +739,139 @@ export interface InvestigationsData {
   state: { enabled: boolean; env_on: boolean; key_set: boolean; switch_on: boolean };
   runs: InvestigationRun[];
   steps: Array<{ seq: number; tool: string; input: Record<string, unknown>; ok: boolean; result: unknown; result_bytes: number; duration_ms: number; at: string }>;
+  proposals?: ProposalRow[];
+}
+
+// ---------- step 5b: what the investigator proposes (plan §6 phase 5, D11) ----------
+
+export interface ProposalRow {
+  id: number;
+  investigation_id: number;
+  action: string;
+  reason: string | null;
+  steps: number[];
+  status: "none" | "advice" | "off" | "blocked" | "dry_run" | "approval_requested";
+  block_reason: string | null;
+  check_type: string | null;
+  playbook: string | null;
+  approval_id: number | null;
+  approval_decision: string | null;
+  approval_expires_at: string | null;
+  decision: string | null;
+  decided_by: string | null;
+  outcome: string;
+}
+
+export const PROPOSAL_ACTION_LABEL: Record<string, string> = {
+  restart_app: "Restart the kiosk app",
+  restart_spooler: "Restart the print spooler",
+  clear_print_queue: "Clear stuck print jobs",
+  store_staff_check: "Store staff check",
+  technician: "Send a technician",
+};
+
+const PROPOSAL_BLOCK_TEXT: Record<string, string> = {
+  proposals_off_for_type: "proposals aren't switched on for this incident type (Playbooks page)",
+  fault_not_present: "the kiosk's latest live check doesn't show the fault this action fixes",
+  not_a_live_kiosk_fault: "it isn't a live fault reported by the kiosk's own agent",
+  no_enabled_playbook: "no enabled playbook runs this action",
+  recovery_in_progress: "another recovery is already waiting or running",
+  playbook_in_dry_run: "that playbook is in dry run, so nothing would be sent",
+  incident_resolved: "the incident had resolved",
+  store_hold: "the store is on hold",
+  maintenance_window: "the kiosk is in a maintenance window",
+  circuit_breaker_open: "the circuit breaker is open",
+  cooldown: "the playbook ran on this kiosk recently",
+  kiosk_unreachable: "the kiosk is unreachable",
+  kiosk_out_of_service: "the kiosk is out of service",
+  server_error: "a server error",
+};
+
+const PROPOSAL_OUTCOME_TEXT: Record<string, string> = {
+  waiting_for_approval: "Waiting for approval",
+  running: "Approved: running on the kiosk",
+  recovered: "Approved and the kiosk recovered",
+  rejected: "Rejected",
+  expired: "Nobody approved it in time",
+  superseded: "Withdrawn before it ran",
+  failed: "Approved, but the action failed",
+  skipped: "Approved, but the kiosk skipped it",
+  accepted: "Accepted",
+  declined: "Declined",
+  advice: "For a person to act on",
+  off: "Recorded only",
+  blocked: "Not offered",
+  dry_run: "Dry run: not offered",
+};
+
+function ProposalCard({ incidentId, p, onPick }: { incidentId: number; p: ProposalRow; onPick: (n: number) => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const role = authManager.getUser()?.role;
+  const isAdmin = role === "admin" || role === "super_admin";
+  const done = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/incidents", incidentId] });
+    queryClient.invalidateQueries({ queryKey: ["/api/recovery/approvals"] });
+  };
+  const approve = useMutation({
+    mutationFn: (verb: "approve" | "reject") => authenticatedRequest("POST", `/api/recovery/approvals/${p.approval_id}/${verb}`, {}),
+    onSuccess: (_r, verb) => {
+      toast({ title: verb === "approve" ? "Approved: the kiosk re-checks before it acts" : "Rejected" });
+      done();
+    },
+    onError: (e: Error) => {
+      toast({ title: "Not done", description: e.message, variant: "destructive" });
+      done();
+    },
+  });
+  const advice = useMutation({
+    mutationFn: (accept: boolean) => authenticatedRequest("POST", `/api/incidents/${incidentId}/proposals/${p.id}/decision`, { accept }),
+    onSuccess: () => done(),
+    onError: (e: Error) => toast({ title: "Not saved", description: e.message, variant: "destructive" }),
+  });
+  const kiosk = ["restart_app", "restart_spooler", "clear_print_queue"].includes(p.action);
+  const waiting = p.outcome === "waiting_for_approval";
+  return (
+    <div className="rounded-md border border-sky-200 bg-sky-50 p-3 dark:border-sky-900 dark:bg-sky-950/40">
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        Proposed action · {kiosk ? "kiosk action, needs approval" : "for people"}
+      </p>
+      <p className="mt-1">
+        <span className="font-medium">{PROPOSAL_ACTION_LABEL[p.action] ?? p.action}</span>
+        {p.reason ? `: ${p.reason}` : ""}
+        <StepCites steps={p.steps} onPick={onPick} />
+      </p>
+      <p className="mt-1 text-xs">
+        <Badge className="mr-2 border-0 bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100">{PROPOSAL_OUTCOME_TEXT[p.outcome] ?? p.outcome.replace(/_/g, " ")}</Badge>
+        {p.block_reason && p.status !== "approval_requested" ? `Because ${PROPOSAL_BLOCK_TEXT[p.block_reason] ?? p.block_reason.replace(/_/g, " ")}.` : ""}
+        {p.playbook && p.status === "approval_requested" ? `Runs as “${p.playbook}”, with its safeguards.` : ""}
+        {p.decided_by ? ` ${p.decision === "accepted" ? "Accepted" : "Declined"} by ${p.decided_by}.` : ""}
+      </p>
+      {waiting && p.approval_id && (
+        isAdmin ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={approve.isPending} onClick={() => approve.mutate("approve")}>Approve</Button>
+            <Button size="sm" variant="outline" disabled={approve.isPending} onClick={() => approve.mutate("reject")}>Reject</Button>
+            {p.approval_expires_at && <span className="text-xs text-muted-foreground">expires {new Date(p.approval_expires_at).toLocaleTimeString()}</span>}
+          </div>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">Waiting for an admin to approve.</p>
+        )
+      )}
+      {p.status === "advice" && !p.decision && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={advice.isPending} onClick={() => advice.mutate(true)}>Accept</Button>
+          <Button size="sm" variant="outline" disabled={advice.isPending} onClick={() => advice.mutate(false)}>Decline</Button>
+          <span className="text-xs text-muted-foreground">Counted when measuring the investigator.</span>
+        </div>
+      )}
+      {kiosk && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Approving sends a signed command. The kiosk still re-checks the fault, takes the maintenance lock and checks for an open payment before it acts.
+        </p>
+      )}
+    </div>
+  );
 }
 
 const RUN_STYLE: Record<string, string> = {
@@ -794,6 +928,7 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
   const offReason = !data.state.env_on ? "STACKLENS_INVESTIGATOR isn't on" : !data.state.key_set ? "no ANTHROPIC_API_KEY" : !data.state.switch_on ? "switched off on the Playbooks page" : "";
   if (!run && !data.state.enabled) return null; // nothing to show while it's off and has never run
   const f = run?.findings;
+  const proposal = run ? (data.proposals ?? []).find((p) => p.investigation_id === run.id && p.action !== "none") : undefined;
   const pick = (n: number) => {
     setShowSteps(true);
     setOpenStep(n);
@@ -805,7 +940,7 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold">
           <Search className="h-4 w-4" /> AI investigation
-          <span className="font-normal text-muted-foreground">· read-only</span>
+          <span className="font-normal text-muted-foreground">· read-only{proposal ? ", proposes" : ""}</span>
         </h3>
         {!resolved && (
           <Button size="sm" variant="outline" disabled={!data.state.enabled || !!busy || start.isPending} title={offReason || undefined} onClick={() => start.mutate()}>
@@ -849,9 +984,10 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
                 {f.next_step.text}
                 <StepCites steps={f.next_step.steps} onPick={pick} />
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">A suggestion only: the investigator can't act. Playbooks, approvals and the safety checks decide.</p>
+              <p className="mt-1 text-xs text-muted-foreground">The investigator can't act. Playbooks, approvals and the safety checks decide.</p>
             </div>
           )}
+          {proposal && <ProposalCard incidentId={incidentId} p={proposal} onPick={pick} />}
           {f.hypotheses.length > 0 && (
             <div>
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">What it checked</p>

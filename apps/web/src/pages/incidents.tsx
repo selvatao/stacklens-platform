@@ -19,6 +19,7 @@ import {
   type IncidentBrief,
   type InvestigationsData,
   type SupportSnapshot,
+  PROPOSAL_ACTION_LABEL,
 } from "@/components/incident-support";
 import { RemoteDesktopSection, remoteReason, type RemoteSessionRow } from "@/components/remote-desktop";
 
@@ -78,6 +79,8 @@ export interface Approval {
     playbook?: string;
     guards?: string[];
     print_jobs?: { count: number; jobs?: Array<{ id: string; age_sec: number }> } | null;
+    source?: string;
+    reason?: string;
   } | null;
   decision: string | null;
   decided_at: string | null;
@@ -228,6 +231,10 @@ const TIMELINE_LABEL: Record<string, string> = {
   approved: "Approved",
   approval_rejected: "Approval rejected",
   approval_superseded: "Approval superseded",
+  proposal_made: "AI investigator proposed an action",
+  proposal_dry_run: "AI proposal not offered (dry run)",
+  proposal_accepted: "AI proposal accepted",
+  proposal_declined: "AI proposal declined",
   command_sent: "Signed command sent",
   begin_no_go: "Last check said no-go",
   action_in_flight: "Action running",
@@ -283,6 +290,9 @@ export const REASON_LABEL: Record<string, string> = {
   command_cancelled: "the command was cancelled by a store hold",
   incident_resolved: "the incident had already resolved",
   diagnostics_disabled_on_kiosk: "diagnostics are turned off on this kiosk",
+  fault_no_longer_present: "the fault had cleared",
+  proposals_switched_off: "proposals were switched off for this incident type",
+  investigator_switched_off: "the AI investigator was switched off",
 };
 
 export function reasonText(r: string | null | undefined): string {
@@ -307,7 +317,11 @@ function describeTimeline(kind: string, d: Record<string, any> | null): string {
   if (kind === "recovery_dry_run") return `would ${String(d.would ?? "").replace(/^send /, "run ")}`;
   if (kind === "command_result") return `${d.status}${d.reason ? `: ${reasonText(d.reason)}` : ""}${d.late ? " (late)" : ""}`;
   if (kind === "escalation_updated") return d.note ?? "";
-  if (kind === "recovery_queued" || kind === "approval_requested") return d.playbook ?? "";
+  if (kind === "approval_requested") return `${d.playbook ?? ""}${d.source === "investigator" ? " · proposed by the AI investigator" : ""}`;
+  if (kind === "recovery_queued") return d.playbook ?? "";
+  if (kind === "proposal_made") return `${PROPOSAL_ACTION_LABEL[d.action] ?? d.action}${d.status === "approval_requested" ? ": approval requested" : d.status === "advice" ? "" : `: not offered${d.reason ? ` (${String(d.reason).replace(/_/g, " ")})` : ""}`}`;
+  if (kind === "proposal_dry_run") return `${PROPOSAL_ACTION_LABEL[d.action] ?? d.action} via ${d.playbook}`;
+  if (kind === "approved" && d.source === "investigator") return "AI proposal";
   if (kind === "outcome_unknown") return d.action_may_have_run ? "the action may have run" : "the action didn't start";
   if (kind === "diagnostics_failed") return reasonText(d.reason);
   if (kind === "diagnostics_requested") return d.kiosk_online === false ? "kiosk offline" : "";
@@ -425,8 +439,10 @@ function RecoverySection({ executions, isAdmin }: { executions: RecoveryExecutio
                 {x.status.replace(/_/g, " ")}
               </Badge>
               <span className="font-medium">{x.kind === "return_to_service" ? "Return to service" : x.playbook}</span>
+              {x.kind === "proposal" && <Badge variant="outline" className="text-xs">proposed by the AI investigator</Badge>}
               {x.attempt ? <span className="text-xs text-muted-foreground">attempt {x.attempt}</span> : null}
             </div>
+            {x.kind === "proposal" && x.evidence?.reason && <p className="mt-1 text-sm">{String(x.evidence.reason)}</p>}
             {x.skip_reason && <p className="mt-1 text-sm text-muted-foreground">Because {reasonText(x.skip_reason)}.</p>}
             {x.status === "dry_run" && x.evidence?.would && (
               <p className="mt-1 text-sm text-muted-foreground">
@@ -652,6 +668,7 @@ function IncidentSheet({ id, onClose }: { id: number | null; onClose: () => void
 
 interface PendingApproval extends Approval {
   incident_id: number;
+  kind: string;
   playbook: string;
   title: string;
   severity: string;
@@ -694,7 +711,9 @@ function ApprovalsInbox({ onOpen }: { onOpen: (id: number) => void }) {
                 </div>
                 <p className="text-sm text-muted-foreground">
                   {a.playbook} · store {a.store_number ?? "–"} · asked {new Date(a.requested_at).toLocaleTimeString()}
+                  {a.kind === "proposal" ? " · proposed by the AI investigator" : ""}
                 </p>
+                {a.kind === "proposal" && a.context?.reason && <p className="text-sm">{String(a.context.reason)}</p>}
               </div>
               {isAdmin ? <ApprovalActions approval={a} /> : <span className="text-sm text-muted-foreground">An admin must approve</span>}
             </li>

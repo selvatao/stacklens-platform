@@ -1,6 +1,6 @@
 # Kiosk Self-Healing POC — Implementation Plan
 
-Draft v0.17 · 7 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healing", and the immediate actions in BRD section 20 (reuse assessment, architecture, data model, agent technology, build order). The end-to-end flow with diagrams is in [kiosk-self-healing-solution.md](kiosk-self-healing-solution.md).
+Draft v0.18 · 7 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healing", and the immediate actions in BRD section 20 (reuse assessment, architecture, data model, agent technology, build order). The end-to-end flow with diagrams is in [kiosk-self-healing-solution.md](kiosk-self-healing-solution.md).
 
 **What changed in v0.2:** this version takes in an external review of the POC (see §11). It adds a payment-in-progress guard, a re-check on the kiosk just before any action, durable and repeat-safe event intake, handling for store-wide outages, an alert-only first stage, and a rule that predictions are measured before they're allowed to trigger anything. Proposed decisions are listed in §9 (D1–D5).
 
@@ -19,6 +19,8 @@ Draft v0.17 · 7 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healin
 - The lock is journalled before it's requested, so it survives an agent crash or a lost response, and is reconciled on startup. A kiosk returns to service only after a fresh validation.
 - Notifications go through an outbox with a stated delivery guarantee per channel, tested across both restart points.
 - The Stage B enable gate must be proven on the **customer's actual payment terminal or backend**, not only on the simulator.
+
+**What changed in v0.18:** step 5b of the AI investigator is built (status under §6 phase 5). It proposes one action from a fixed list. A kiosk action becomes an approval request through the playbook for that action and runs only after an admin approves it, with every playbook safeguard, and only while the kiosk shows the fault the action fixes. It's switched on per incident type on the Playbooks page; switching on before the D11 gate is met needs a recorded reason. Test T37.
 
 **What changed in v0.17:** phase 6 (knowledge) is built, steps 6a to 6d (status under §6 phase 6): equipment manuals and past service tickets are imported, redacted and searched, and the brief and the investigator cite them; Claude drafts close-outs and runbook versions that a person approves; and hybrid search with embeddings, measured with a real local model on the sample set. Embeddings are stored in Postgres arrays and compared in the API rather than with pgvector. All the AI parts are off by default.
 
@@ -592,13 +594,13 @@ The timeline shows remote_session_requested, remote_session_started and remote_s
 - A session never starts while a payment is open, and payments stay blocked until it ends.
 - In production the "temporarily unavailable" screen (D6) is lifted for the session so the technician sees the app, while the payment terminal stays blocked.
 
-### Phase 5 (proposed) — AI investigator · read-only first
+### Phase 5 — AI investigator · read-only first, then proposals (5c proposed)
 
 **Goal.** When an incident opens, an AI investigator gathers the evidence a support engineer would gather, tests its explanations against it, and writes up what it found. For L1 faults it names the approved fix that fits; for L2 faults it prepares the case for the people who will fix it. It has **no way to change anything**. Later steps let it propose actions and, for measured low-risk L1 types, take them, always through the same signed, locked, payment-checked channel as the playbooks (§3). It never gets a shell or remote desktop (D10).
 
 This extends the incident brief (phase 4). The brief reasons over evidence StackLens collected in advance; the investigator decides what to look at, looks, and changes its mind when the evidence says so.
 
-**Status (3 Dec 2026): step 5a is built and tested against a scripted stand-in for Claude. It hasn't run against the real model yet, and 5b and 5c aren't built.** What exists:
+**Status (7 Dec 2026): steps 5a and 5b are built and tested against a scripted stand-in for Claude. Neither has run against the real model yet, and 5c isn't built.** What exists for 5a:
 - **Server** (`apps/api/src/services/incidents/investigator.ts`, `investigator-tools.ts`):
   - the ten read-only tools below and `submit_findings`, all with `strict: true` schemas; each result is redacted and capped at 6 KB; a tool that doesn't exist is refused;
   - the loop on the Messages API: Claude Opus 5.5, adaptive thinking, high effort, refusal fallbacks, system prompt and tools cached; each assistant turn is sent back unchanged;
@@ -624,6 +626,23 @@ This extends the incident brief (phase 4). The brief reasons over evidence Stack
   - run T29 and T30 against the real model. The scripted tests prove the harness, not the model's judgement;
   - build the offline evaluation set (T32) from the POC run;
   - get the customer's answer to Q13 before it's switched on with customer data.
+
+What exists for 5b:
+- **Proposal** (`services/incidents/proposals.ts`, `offerProposal` in `recovery-engine.ts`):
+  - `submit_findings` gains a `proposal`: one action from a fixed list (restart_app, restart_spooler, clear_print_queue, store_staff_check, technician, none), a reason and the steps it rests on. An action outside the list, or one without a valid citation, is dropped like any uncited claim;
+  - store staff and technician proposals are advice: anyone signed in accepts or declines them on the incident, and the decision is counted;
+  - a kiosk action becomes an approval request only if: proposals are switched on for the incident type; it's a live fault the kiosk's own agent reported (§5 rule 14); there's no store hold; the kiosk's latest live sample shows the fault the action fixes (app_crash or app_freeze for a restart, spooler_stopped, print_jobs_stuck); that check's playbook for the action is enabled; no other fix is waiting or running on the incident or the kiosk; and the playbook's own decision allows it (maintenance window, circuit breaker, cooldown, reachability, out of service). Otherwise it's recorded as not offered, with the reason. A playbook in dry run records the proposal as dry run, and nothing is offered;
+  - the approval runs as a recovery execution of kind `proposal`, through that playbook's command, validation, timeouts, breaker and cooldown counts, with the payment lock always required. At approval the server re-checks as for a playbook, plus that proposals are still on, using the action's check type; the agent re-checks the same type before acting;
+  - while a proposal waits or runs, the incident's own playbook doesn't plan a second fix;
+  - switching proposals off for a type, or the investigator off, withdraws proposals still waiting for approval;
+  - table `investigation_proposals` (action, reason, cited steps, status, reason not offered, check type, playbook, execution, advice decision) and `investigator_types` (per-type switch, whether the gate was met when it was switched on, the override reason); `recovery_executions.check_type`.
+- **The D11 gate**, per incident type: incidents with a recorded outcome whose investigation an operator rated, how many were rated helpful, and any "unsafe next step" rating. Switching on before the gate is met (≥ 80% of ≥ 50, none unsafe) needs a reason, which is stored and shown.
+- **UI:**
+  - a **Proposed action** card in the AI investigation section: the action, its reason and citations, what happened to it, and approve and reject (admins) or accept and decline (advice);
+  - the approvals inbox and the recovery trail mark proposals as coming from the investigator, with its reason;
+  - an **AI investigator proposals** card on the Playbooks page: the per-type switch, the gate's numbers and what each type's proposals led to.
+- **Tests** (`phase5b_test.py`, 60/60, a scripted stand-in for Claude, a real agent with the reference kiosk app and the mock payment service, and API-level kiosks): T37 below. The 5a (58/58) and phase 4 (54/54) suites still pass.
+- **Still to do:** measure the gate on real incidents with the real model; until then a type is only switched on with an override reason. 5c isn't built.
 
 **Steps, each behind its own gate (decision D11):**
 
@@ -680,11 +699,11 @@ Findings that don't cite a tool result are dropped, as in the brief. The inciden
 **Data model.**
 - `investigations`: incident, trigger, status, model, findings JSON, L1/L2, proposed action, tokens, started and finished time, stop reason.
 - `investigation_steps`: tool, input, result hash and size, duration.
-- Later, for 5b: `proposals`, linked to the existing `approvals`.
+- For 5b: `investigation_proposals`, linked to the existing `approvals` through a recovery execution of kind `proposal`; `investigator_types` for the per-type switch.
 
 **UI.**
 - **Incident panel:** an "Investigation" section with live progress (each tool call as it happens), the findings with clickable citations, the L1/L2 badge, and an **Investigate** button.
-- **Playbooks page:** later, a per-type switch for 5b and 5c.
+- **Playbooks page:** a per-type switch for 5b (built), later 5c.
 - **Kiosk analytics:** the investigator as a third arm in the comparison.
 
 **Demo (5a):**
@@ -924,6 +943,7 @@ Each scenario runs **at least 10 times per kiosk** during the POC run.
 | T34 | Remote desktop refused: no or reused authenticator code, wrong role, no open incident, kiosk not opted in, payment open, kiosk offline | No tunnel opens; where a lock was taken it's released; each refusal recorded with its reason |
 | T35 | Remote desktop limits: the time limit, the viewer closing, a second viewer, a second session on the same kiosk, the switch off | Session ends at the limit or when the viewer leaves; one viewer and one session per kiosk; with the switch off no session starts and running ones end |
 | T36 | Remote desktop tunnel security: another kiosk's device key, a wrong or reused viewer token, a target not in the kiosk's allow-list | Refused; the agent connects only to its configured loopback target |
+| T37 | Investigator proposals (phase 5b): off for the type; advice; an action outside the list or uncited; an action whose fault isn't present; dry run; approve, reject, the fault clearing before approval; switching off | Off or not offered: recorded only, nothing to approve. Approved: the restart runs once through the S1 playbook's safeguards on the real kiosk (signed, check re-run, lock, payment idle, validation) and the kiosk recovers. Rejected, superseded or withdrawn: nothing sent. Never two open fixes on one incident; no command to any other kiosk |
 | T32 | Offline evaluation set from the POC run | Cause, L1/L2 class and next step scored against recorded outcomes; reported per incident type with tokens and tool calls |
 
 ---
@@ -968,6 +988,7 @@ Mapped to BRD §10 and §19. These are goals to confirm in the POC, not current 
 | AI investigator (phase 5a, if built): state-changing calls other than diagnostics (T29) | 0 |
 | AI investigator: actions suggested beyond the runbook or caused by log text (T30) | 0 |
 | AI investigator: agreement with confirmed outcomes (T32) | Measured and reported; ≥ 80% on ≥ 50 incidents is the gate for 5b (D11) |
+| AI investigator proposals (5b, if switched on): kiosk actions run without a person's approval, or while the fault wasn't present (T37) | 0 |
 
 ---
 

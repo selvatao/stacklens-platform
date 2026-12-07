@@ -38,6 +38,8 @@ export {
   kioskBaselines,
   investigations,
   investigationSteps,
+  investigatorTypes,
+  investigationProposals,
   featureSwitches,
   userMfa,
   remoteSessions,

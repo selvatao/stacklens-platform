@@ -6,6 +6,7 @@ import { dryRunReport } from "../services/recovery/dry-run-report.js";
 import { briefComparison, earlyWarningReport, incidentsCsv, recoveryAnalytics } from "../services/recovery/analytics.js";
 import { computeBaselines } from "../services/incidents/baselines.js";
 import { investigatorState, setInvestigatorSwitch } from "../services/incidents/investigator.js";
+import { ProposalError, proposalTypes, setProposeType } from "../services/incidents/proposals.js";
 import { commandKeyHandovers, commandPublicKey, keyFingerprint, rotateCommandKey } from "../services/recovery/signing.js";
 
 /**
@@ -109,7 +110,7 @@ router.get("/approvals", async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT a.id, a.requested_at, a.expires_at, a.context, a.decision, a.decided_at, a.reason, u.username AS decided_by,
-              x.id AS execution_id, x.incident_id, x.status AS execution_status,
+              x.id AS execution_id, x.incident_id, x.status AS execution_status, x.kind,
               p.name AS playbook, p.action, i.title, i.severity, i.type, k.id AS kiosk_id, k.kiosk_number, s.store_number
          FROM approvals a
          JOIN recovery_executions x ON x.id = a.execution_id
@@ -352,6 +353,41 @@ router.put("/investigator", requireAdmin, async (req, res) => {
     res.json(await investigatorState());
   } catch (err) {
     fail(res, err, "Investigator switch");
+  }
+});
+
+// ---------- investigator proposals, step 5b (plan §6 phase 5, D11) ----------
+
+/** Per incident type: may the investigator propose kiosk actions, the D11 gate, and what its proposals led to. */
+router.get("/investigator/proposals", async (_req, res) => {
+  try {
+    res.json(await proposalTypes());
+  } catch (err) {
+    fail(res, err, "Investigator proposals");
+  }
+});
+
+const proposeBody = z.object({ propose: z.boolean(), override_reason: z.string().trim().min(5).max(300).optional() }).strict();
+
+/** Switch proposals on or off for one incident type. On before the gate needs a reason, which is recorded. */
+router.put("/investigator/types/:type", requireAdmin, async (req, res) => {
+  const parsed = proposeBody.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request", details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const r = await setProposeType(String(req.params.type), parsed.data.propose, req.user?.id ?? null,
+      parsed.data.override_reason ? { reason: parsed.data.override_reason } : undefined);
+    console.log(`🔎 [Investigator] Proposals for ${r.incident_type} switched ${r.propose ? "on" : "off"} by ${req.user?.username ?? req.user?.id}` +
+      (r.propose && !r.gate_met ? " before the gate was met" : "") + (r.withdrawn ? `; ${r.withdrawn} waiting proposal(s) withdrawn` : ""));
+    res.json(r);
+  } catch (err) {
+    if (err instanceof ProposalError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    fail(res, err, "Investigator proposal switch");
   }
 });
 

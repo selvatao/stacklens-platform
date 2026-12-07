@@ -1,6 +1,6 @@
 # StackLens Kiosk Self-Healing — End-to-End Solution
 
-Version 1.5 (proposed) · 7 Dec 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.17), which holds the data model, rules and test cases.
+Version 1.5 (proposed) · 7 Dec 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.18), which holds the data model, rules and test cases.
 
 StackLens already receives POS events, watches server logs, analyses uploaded files, stores errors in PostgreSQL, shows dashboards, suggests causes with AI, and sends alerts to Slack, PagerDuty and Jira. This solution keeps all of that and adds four things:
 
@@ -289,6 +289,7 @@ These help people resolve incidents that recovery can't fix. None of them change
 | Remote desktop (Windows kiosks) | A technician with an authenticator code opens a time-limited session to one kiosk, tied to an incident. The payment lock is held with payments idle, the tunnel is outbound from the agent through a StackLens relay, and the session is audited (D10) | Phase 4d |
 | AI incident brief | The likely cause, other causes, missing evidence and the next safe check, built by rules from the evidence. Claude can rewrite it; claims that don't cite evidence are dropped | Phase 4 |
 | AI investigator | Claude investigates with read-only tools (incident, timeline, diagnostics, similar incidents, manuals, tickets), tests its explanations and writes up findings with the L1 fix or the L2 case. Every step is recorded; limits on tool calls, tokens and time; kill switch for admins (D11, D12) | Phase 5a |
+| Investigator proposals | It proposes one action from a fixed list. A kiosk action (restart the app or spooler, clear print jobs) waits for an admin's approval and then runs through that action's playbook with all of §4's guards, only while the kiosk shows the fault it fixes. Switched on per incident type once the D11 gate is met, or with a recorded reason | Phase 5b |
 | Knowledge | Manuals (Markdown, text, Word, PDF) and resolved tickets (CSV or a Jira search) are split into passages, redacted, and searched by error code and wording; a source can be withdrawn at once. The brief and the investigator cite them, manual above approved runbook above ticket (D13) | Phase 6a, 6b |
 | Drafts approved by a person | Close-out drafts (cause, action, outcome from the timeline) and new runbook versions from manuals and tickets whose fix worked. Uncited items are dropped; nothing is used until a person approves it, and edits are measured | Phase 6c |
 | Hybrid search | Adds meaning-based search with embeddings, from a local model on StackLens's servers or Voyage AI, merged with full-text so exact error codes still lead | Phase 6d |

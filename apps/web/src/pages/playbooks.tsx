@@ -464,7 +464,8 @@ function InvestigatorCard({ isAdmin }: { isAdmin: boolean }) {
         </CardTitle>
         <CardDescription>
           Claude looks into an incident with read-only tools (health, heartbeats, diagnostics, app errors, store and fleet comparisons, runbooks, history)
-          and reports findings that cite each tool result. It can't restart, lock or change anything: recovery stays with the playbooks above.
+          and reports findings that cite each tool result. It can't restart, lock or change anything itself: recovery stays with the playbooks above, and
+          any kiosk action it proposes (below) waits for an admin's approval.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -476,6 +477,141 @@ function InvestigatorCard({ isAdmin }: { isAdmin: boolean }) {
         <p className="text-xs text-muted-foreground">
           {data.model} · at most 12 tool calls, 3 minutes and one diagnostics run per investigation; 6 per kiosk per hour.
         </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface ProposalType {
+  incident_type: string;
+  propose: boolean;
+  gate_met_at_switch: boolean | null;
+  override_reason: string | null;
+  updated_by: string | null;
+  updated_at: string | null;
+  gate: { evaluated: number; agreed: number; unsafe: number; agreement: number | null; met: boolean };
+  proposals: Record<string, number>;
+}
+interface ProposalTypesData {
+  gate: { min_incidents: number; min_agreement: number };
+  types: ProposalType[];
+}
+
+const OUTCOME_SHORT: Record<string, string> = {
+  recovered: "recovered",
+  running: "running",
+  waiting_for_approval: "waiting",
+  rejected: "rejected",
+  expired: "expired",
+  superseded: "withdrawn",
+  failed: "failed",
+  skipped: "skipped by kiosk",
+  blocked: "not offered",
+  dry_run: "dry run",
+  off: "recorded only",
+  advice: "advice open",
+  accepted: "advice accepted",
+  declined: "advice declined",
+};
+
+/**
+ * Step 5b of the AI investigator (plan §6 phase 5, D11): per incident type, may it propose kiosk
+ * actions for a person to approve? Shows the D11 gate measured from rated investigations.
+ */
+function ProposalsCard({ isAdmin }: { isAdmin: boolean }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [asking, setAsking] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const { data } = useQuery<ProposalTypesData>({
+    queryKey: ["/api/recovery/investigator/proposals"],
+    queryFn: () => authenticatedRequest("GET", "/api/recovery/investigator/proposals"),
+    refetchInterval: 30000,
+  });
+  const change = useMutation({
+    mutationFn: (b: { type: string; propose: boolean; override_reason?: string }) =>
+      authenticatedRequest("PUT", `/api/recovery/investigator/types/${b.type}`, { propose: b.propose, ...(b.override_reason ? { override_reason: b.override_reason } : {}) }),
+    onSuccess: (r: { incident_type: string; propose: boolean; withdrawn: number }) => {
+      toast({
+        title: `Proposals for ${r.incident_type} ${r.propose ? "on" : "off"}`,
+        description: r.withdrawn ? `${r.withdrawn} proposal(s) waiting for approval were withdrawn.` : undefined,
+      });
+      setAsking(null);
+      setReason("");
+      queryClient.invalidateQueries({ queryKey: ["/api/recovery/investigator/proposals"] });
+    },
+    onError: (e: Error) => toast({ title: "Not changed", description: e.message, variant: "destructive" }),
+  });
+  if (!data) return null;
+  const pct = (n: number | null) => (n === null ? "–" : `${Math.round(n * 100)}%`);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Search className="h-5 w-5" /> AI investigator proposals
+          <Badge variant="secondary">step 5b</Badge>
+        </CardTitle>
+        <CardDescription>
+          When switched on for an incident type, the investigator may propose one kiosk action (restart the app, restart the print spooler or clear stuck
+          print jobs). An admin approves it in the incident, and it runs through that action's playbook with all its safeguards, only while the kiosk shows
+          the fault the action fixes. Store staff and technician proposals are advice to accept or decline. The gate to switch on: at least{" "}
+          {Math.round(data.gate.min_agreement * 100)}% of at least {data.gate.min_incidents} incidents with a recorded outcome rated “helpful”, and no
+          investigation rated unsafe.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Incident type</TableHead>
+              <TableHead>Proposals</TableHead>
+              <TableHead>Gate</TableHead>
+              <TableHead>What its proposals led to</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.types.map((t) => (
+              <TableRow key={t.incident_type}>
+                <TableCell className="font-mono text-xs">{t.incident_type}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={t.propose}
+                      disabled={!isAdmin || change.isPending}
+                      onCheckedChange={(v) => {
+                        if (v && !t.gate.met) setAsking(t.incident_type);
+                        else change.mutate({ type: t.incident_type, propose: v });
+                      }}
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {t.propose ? (t.gate_met_at_switch === false ? "on before the gate" : "on") : "off"}
+                    </span>
+                  </div>
+                  {t.propose && t.override_reason && <p className="mt-1 text-xs text-muted-foreground">“{t.override_reason}” · {t.updated_by}</p>}
+                  {asking === t.incident_type && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Input className="h-8 w-64" placeholder="Why switch it on before the gate?" value={reason} onChange={(e) => setReason(e.target.value)} />
+                      <Button size="sm" disabled={reason.trim().length < 5 || change.isPending}
+                        onClick={() => change.mutate({ type: t.incident_type, propose: true, override_reason: reason.trim() })}>
+                        Switch on anyway
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setAsking(null)}>Cancel</Button>
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="text-xs">
+                  <Badge variant={t.gate.met ? "default" : "outline"} className="mr-2">{t.gate.met ? "met" : "not met"}</Badge>
+                  {t.gate.agreed}/{t.gate.evaluated} helpful ({pct(t.gate.agreement)}){t.gate.unsafe ? ` · ${t.gate.unsafe} unsafe` : ""}
+                </TableCell>
+                <TableCell className="text-xs text-muted-foreground">
+                  {Object.keys(t.proposals).length === 0
+                    ? "none yet"
+                    : Object.entries(t.proposals).map(([k, n]) => `${n} ${OUTCOME_SHORT[k] ?? k.replace(/_/g, " ")}`).join(" · ")}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );
@@ -517,6 +653,7 @@ export default function PlaybooksPage() {
         <DryRunReport />
         <Runbooks />
         <InvestigatorCard isAdmin={isAdmin} />
+        <ProposalsCard isAdmin={isAdmin} />
         <RemoteDesktopSwitchCard isAdmin={isAdmin} />
         {isAdmin && <CommandKeyCard />}
       </div>

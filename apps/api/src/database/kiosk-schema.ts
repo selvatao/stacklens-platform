@@ -584,6 +584,44 @@ const KIOSK_SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS remote_sessions_kiosk_idx ON remote_sessions (kiosk_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS remote_sessions_incident_idx ON remote_sessions (incident_id)`,
 
+  // ---------- phase 5b: the investigator proposes, a person approves (plan §6 phase 5, D11) ----------
+  // Which incident types the investigator may propose kiosk actions for. Off for every type until an
+  // admin switches it on (Playbooks page); switching on before the D11 gate is met is recorded.
+  `CREATE TABLE IF NOT EXISTS investigator_types (
+     incident_type TEXT PRIMARY KEY,
+     propose BOOLEAN NOT NULL DEFAULT FALSE,
+     gate_met_at_switch BOOLEAN,
+     override_reason TEXT,
+     updated_by INTEGER REFERENCES users(id),
+     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  // A proposal runs as its own kind of recovery execution ('proposal'), through the playbook whose
+  // action and detection check fit; check_type is the detection check the server and agent re-run.
+  `ALTER TABLE recovery_executions ADD COLUMN IF NOT EXISTS check_type TEXT`,
+  // One row per finished investigation that named a next action: what it proposed, and what happened.
+  `CREATE TABLE IF NOT EXISTS investigation_proposals (
+     id SERIAL PRIMARY KEY,
+     investigation_id INTEGER NOT NULL UNIQUE REFERENCES investigations(id) ON DELETE CASCADE,
+     incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+     kiosk_id INTEGER REFERENCES kiosks(id) ON DELETE SET NULL,
+     incident_type TEXT NOT NULL,
+     action TEXT NOT NULL,                 -- restart_app | restart_spooler | clear_print_queue | store_staff_check | technician | none
+     reason TEXT,
+     steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+     status TEXT NOT NULL,                 -- none | advice | off | blocked | dry_run | approval_requested
+     block_reason TEXT,
+     check_type TEXT,
+     playbook_id INTEGER REFERENCES playbooks(id),
+     execution_id INTEGER REFERENCES recovery_executions(id),
+     decision TEXT,                        -- advice only: accepted | declined
+     decided_by INTEGER REFERENCES users(id),
+     decided_at TIMESTAMPTZ,
+     decision_reason TEXT,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   )`,
+  `CREATE INDEX IF NOT EXISTS investigation_proposals_incident_idx ON investigation_proposals (incident_id)`,
+  `CREATE INDEX IF NOT EXISTS investigation_proposals_type_idx ON investigation_proposals (incident_type, created_at)`,
+
   // ---------- phase 4: S5 per-device baselines (plan §6 phase 4) ----------
   // Each kiosk's normal CPU and memory, from its own live samples; recomputed every 10 minutes.
   `CREATE TABLE IF NOT EXISTS kiosk_baselines (

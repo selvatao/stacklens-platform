@@ -29,6 +29,9 @@ const ACTIVE_STEP = ["queued", "sent", "claimed", "in_flight"];
 /** Execution states that are still in progress. */
 const OPEN_EXECUTION = ["pending_approval", "queued", "running", "waiting_payment"];
 const FAILED_ATTEMPT = ["failed", "failed_late", "outcome_unknown", "interrupted"];
+/** Kinds that act on the kiosk to fix an incident: a playbook's own run, or an approved investigator proposal (phase 5b). */
+const FIX_KINDS = ["playbook", "proposal"];
+const isFix = (kind: string | null | undefined) => kind === "playbook" || kind === "proposal";
 
 async function inTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
@@ -101,7 +104,7 @@ async function storeHoldActive(client: PoolClient, storeId: number | null): Prom
 }
 
 interface NewExecution {
-  kind?: "playbook" | "return_to_service" | "diagnostics" | "remote_session";
+  kind?: "playbook" | "return_to_service" | "diagnostics" | "remote_session" | "proposal";
   incidentId: number | null;
   kioskId: number;
   storeId: number | null;
@@ -111,19 +114,20 @@ interface NewExecution {
   requestedBy?: "system" | "user";
   requestedByUser?: number | null;
   evidence?: Record<string, unknown>;
+  checkType?: string | null;
 }
 
 async function recordExecution(client: PoolClient, x: NewExecution): Promise<number> {
   const terminal = !OPEN_EXECUTION.includes(x.status);
   const r = await client.query(
     `INSERT INTO recovery_executions (kind, incident_id, kiosk_id, store_id, playbook_id, status, skip_reason, requested_by,
-                                      requested_by_user, evidence, finished_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 THEN NOW() END) RETURNING id`,
+                                      requested_by_user, evidence, finished_at, check_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $11 THEN NOW() END, $12) RETURNING id`,
     [x.kind ?? "playbook", x.incidentId, x.kioskId, x.storeId, x.playbookId, x.status, x.skipReason ?? null,
-     x.requestedBy ?? "system", x.requestedByUser ?? null, x.evidence ?? null, terminal],
+     x.requestedBy ?? "system", x.requestedByUser ?? null, x.evidence ?? null, terminal, x.checkType ?? null],
   );
   // The brief cites the recovery decision, so rebuild it (plan §6 phase 4).
-  if (x.incidentId && (x.kind ?? "playbook") === "playbook") {
+  if (x.incidentId && isFix(x.kind ?? "playbook")) {
     await client.query(
       `UPDATE incidents SET brief_status = 'pending', brief_requested_at = NOW() WHERE id = $1 AND resolved_at IS NULL`,
       [x.incidentId],
@@ -219,8 +223,8 @@ async function decide(client: PoolClient, c: Candidate): Promise<Decision> {
        COUNT(*) FILTER (WHERE started_at IS NOT NULL)::int AS recoveries,
        MAX(started_at) FILTER (WHERE playbook_id = $2) AS last_started
        FROM recovery_executions
-      WHERE kiosk_id = $1 AND kind = 'playbook' AND created_at > NOW() - INTERVAL '1 hour'`,
-    [c.kiosk_id, c.playbook_id, FAILED_ATTEMPT],
+      WHERE kiosk_id = $1 AND kind = ANY($4::text[]) AND created_at > NOW() - INTERVAL '1 hour'`,
+    [c.kiosk_id, c.playbook_id, FAILED_ATTEMPT, FIX_KINDS],
   );
   const h = history.rows[0];
   if (h.failed > BREAKER_FAILURES || h.recoveries > BREAKER_RECOVERIES) {
@@ -265,11 +269,14 @@ export async function planRecoveries(): Promise<number> {
           AND i.opened_at <= NOW() - make_interval(secs => p.correlation_delay_sec)
           AND NOT EXISTS (SELECT 1 FROM recovery_executions x
                            WHERE x.incident_id = i.id AND x.kind = 'playbook' AND x.status <> 'held')
+          -- an investigator proposal waiting for approval or running (phase 5b): one fix at a time
+          AND NOT EXISTS (SELECT 1 FROM recovery_executions x
+                           WHERE x.incident_id = i.id AND x.kind = 'proposal' AND x.status = ANY($2::text[]))
           AND NOT EXISTS (SELECT 1 FROM recovery_steps s WHERE s.kiosk_id = i.kiosk_id AND s.status = ANY($1::text[]))
         ORDER BY i.opened_at
         LIMIT 50
         FOR UPDATE OF i SKIP LOCKED`,
-      [ACTIVE_STEP],
+      [ACTIVE_STEP, OPEN_EXECUTION],
     );
     let planned = 0;
     const kiosksDone = new Set<number>();
@@ -414,7 +421,7 @@ export interface SignedCommand {
 export async function deliverCommands(kioskId: number): Promise<SignedCommand[]> {
   return inTransaction(async (client) => {
     const r = await client.query(
-      `SELECT s.id, s.status, s.action, s.params, s.payload, s.signature, x.incident_id, x.kind, i.type AS incident_type,
+      `SELECT s.id, s.status, s.action, s.params, s.payload, s.signature, x.incident_id, x.kind, x.check_type, i.type AS incident_type,
               COALESCE(p.requires_payment_lock, TRUE) AS requires_payment_lock, COALESCE(p.validation, '{}'::jsonb) AS validation,
               COALESCE(p.result_timeout_sec, $2) AS result_timeout_sec, k.device_uid
          FROM recovery_steps s
@@ -443,7 +450,9 @@ export async function deliverCommands(kioskId: number): Promise<SignedCommand[]>
         device_uid: row.device_uid,
         action: row.action,
         params: row.params ?? {},
-        check: row.kind === "playbook" ? row.incident_type : null,
+        // A proposal re-checks the fault its action fixes, which may differ from the incident's type (phase 5b).
+        check: row.kind === "playbook" ? row.incident_type : row.kind === "proposal" ? row.check_type : null,
+        // Every proposal action restarts or clears something: always behind the lock and payment check.
         requires_payment_lock: row.kind === "playbook" ? !!row.requires_payment_lock : row.kind !== "diagnostics",
         validation: row.kind === "remote_session" ? { timeout_sec: 60 } : row.validation ?? {},
         issued_at: issued.toISOString(),
@@ -528,7 +537,7 @@ export async function beginCommand(kioskId: number, stepId: number, input: Begin
     else if (remote && (!session || session.status !== "requested")) reason = `session_${session?.status ?? "missing"}`;
     else if (remote) {
       /* no automatic-action checks */
-    } else if (row.kind === "playbook" && (!row.incident_id || row.resolved_at)) reason = "incident_resolved";
+    } else if (isFix(row.kind) && (!row.incident_id || row.resolved_at)) reason = "incident_resolved";
     else if (await storeHoldActive(client, row.store_id)) reason = "store_hold";
     else if (row.breaker_open_at) reason = "circuit_breaker_open";
     else if (row.maintenance_until && new Date(row.maintenance_until).getTime() > Date.now()) reason = "maintenance_window";
@@ -564,7 +573,7 @@ export async function beginCommand(kioskId: number, stepId: number, input: Begin
     await client.query(
       `UPDATE recovery_executions SET status = 'running', started_at = COALESCE(started_at, NOW()), attempt = COALESCE(attempt, $2), updated_at = NOW()
         WHERE id = $1`,
-      [row.execution_id, row.kind === "playbook" ? attempt.rows[0].n : null],
+      [row.execution_id, isFix(row.kind) ? attempt.rows[0].n : null],
     );
     if (remote) {
       await client.query(
@@ -783,7 +792,7 @@ export async function decideApproval(approvalId: number, userId: number | null, 
   return inTransaction(async (client) => {
     const r = await client.query(
       `SELECT a.id, a.decision, a.expires_at, x.id AS execution_id, x.status, x.incident_id, x.kiosk_id, x.store_id,
-              p.action, p.params, p.name, i.type, i.resolved_at,
+              x.kind, x.check_type, p.action, p.params, p.name, i.type, i.resolved_at,
               k.status AS kiosk_status, k.last_seen_at, COALESCE(mp.interval_sec, 15) AS interval_sec
          FROM approvals a
          JOIN recovery_executions x ON x.id = a.execution_id
@@ -814,7 +823,9 @@ export async function decideApproval(approvalId: number, userId: number | null, 
     if (a.resolved_at) superseded = "incident_resolved";
     else if (!kioskReachable(a)) superseded = "kiosk_unreachable";
     else if (await storeHoldActive(client, a.store_id)) superseded = "store_hold";
-    else if (!(await faultStillPresent(client, a.kiosk_id, a.type))) superseded = "fault_no_longer_present";
+    else if (a.kind === "proposal" && !(await proposalsAllowed(client, a.type))) superseded = "proposals_switched_off";
+    // A proposal re-checks the fault its action fixes (phase 5b); a playbook, its incident's own fault.
+    else if (!(await faultStillPresent(client, a.kiosk_id, a.kind === "proposal" ? a.check_type : a.type))) superseded = "fault_no_longer_present";
 
     await client.query(`UPDATE approvals SET decision = 'approved', decided_by = $2, decided_at = NOW(), reason = $3 WHERE id = $1`,
       [approvalId, userId, superseded ? `superseded: ${superseded}` : reason ?? null]);
@@ -831,8 +842,152 @@ export async function decideApproval(approvalId: number, userId: number | null, 
     await client.query(`UPDATE recovery_executions SET status = 'queued', updated_at = NOW() WHERE id = $1`, [a.execution_id]);
     await queueStep(client, a.execution_id, a.kiosk_id, a.action, a.params ?? {});
     await setIncidentStatus(client, a.incident_id, "recovering");
-    await addTimeline(client, a.incident_id, "approved", { by: userId, playbook: a.name });
+    await addTimeline(client, a.incident_id, "approved", { by: userId, playbook: a.name, ...(a.kind === "proposal" ? { source: "investigator" } : {}) });
     return { status: "approved" as const };
+  });
+}
+
+// ---------- investigator proposals (plan §6 phase 5, step 5b, decision D11) ----------
+
+/**
+ * The kiosk actions an investigator may propose, and the detection checks that show each one's fault.
+ * A proposal runs only while one of those checks is true on the kiosk's latest live sample, through
+ * the enabled playbook for that check and action, after a person approves it. The playbook's guards
+ * apply unchanged: breaker, cooldown, maintenance window, store hold, reachability, then on the
+ * kiosk the re-check, maintenance lock, independent payment check and begin.
+ */
+export const PROPOSAL_CHECKS: Record<string, string[]> = {
+  restart_app: ["app_crash", "app_freeze"],
+  restart_spooler: ["spooler_stopped"],
+  clear_print_queue: ["print_jobs_stuck"],
+};
+
+/** Proposals for this incident type are allowed: the investigator is on and the type is switched on. */
+async function proposalsAllowed(client: PoolClient, incidentType: string): Promise<boolean> {
+  if (process.env.STACKLENS_INVESTIGATOR !== "on") return false;
+  const r = await client.query(
+    `SELECT COALESCE((SELECT enabled FROM feature_switches WHERE name = 'investigator'), TRUE)
+        AND COALESCE((SELECT propose FROM investigator_types WHERE incident_type = $1), FALSE) AS ok`,
+    [incidentType],
+  );
+  return !!r.rows[0]?.ok;
+}
+
+export interface ProposalRequest {
+  incidentId: number;
+  investigationId: number;
+  action: string;
+  reason: string;
+  steps: number[];
+}
+
+export type ProposalResult =
+  | { status: "off" | "blocked" | "dry_run"; reason: string; checkType?: string | null; playbookId?: number | null }
+  | { status: "approval_requested"; reason: null; checkType: string; playbookId: number; executionId: number };
+
+/** Turns an investigator's kiosk-action proposal into an approval request, or says why it can't be one. */
+export async function offerProposal(p: ProposalRequest): Promise<ProposalResult> {
+  return inTransaction(async (client) => {
+    const r = await client.query(
+      `SELECT i.id, i.type, i.scope, i.kiosk_id, i.store_id, i.source, i.occurred_offline, i.resolved_at,
+              k.status AS kiosk_status, k.last_seen_at, k.maintenance_until, k.breaker_open_at, k.lock_state,
+              COALESCE(mp.interval_sec, 15) AS interval_sec
+         FROM incidents i
+         LEFT JOIN kiosks k ON k.id = i.kiosk_id
+         LEFT JOIN monitoring_profiles mp ON mp.id = k.monitoring_profile_id
+        WHERE i.id = $1
+        FOR UPDATE OF i`,
+      [p.incidentId],
+    );
+    const i = r.rows[0];
+    const checks = PROPOSAL_CHECKS[p.action];
+    if (!i || !checks) return { status: "blocked", reason: "not_a_kiosk_action" };
+    if (!(await proposalsAllowed(client, i.type))) return { status: "off", reason: "proposals_off_for_type" };
+    if (i.resolved_at) return { status: "blocked", reason: "incident_resolved" };
+    // Only live faults a kiosk's own agent reported (plan §5 rule 14), as for playbooks.
+    if (i.scope !== "kiosk" || !i.kiosk_id || i.source !== "agent" || i.occurred_offline) return { status: "blocked", reason: "not_a_live_kiosk_fault" };
+    if (await storeHoldActive(client, i.store_id)) return { status: "blocked", reason: "store_hold" };
+
+    // The fault the action fixes must show on the kiosk now: the incident's own check first.
+    let checkType: string | null = null;
+    for (const t of [...checks].sort((a, b) => (a === i.type ? -1 : b === i.type ? 1 : 0))) {
+      if (await faultStillPresent(client, i.kiosk_id, t)) {
+        checkType = t;
+        break;
+      }
+    }
+    if (!checkType) return { status: "blocked", reason: "fault_not_present" };
+    const pb = await client.query(
+      `SELECT id, name, action, params, approval_mode, requires_payment_lock, dry_run, cooldown_sec, approval_timeout_min
+         FROM playbooks WHERE incident_type = $1 AND action = $2 AND enabled`,
+      [checkType, p.action],
+    );
+    const play = pb.rows[0];
+    if (!play) return { status: "blocked", reason: "no_enabled_playbook", checkType };
+
+    const busy = await client.query(
+      `SELECT 1 FROM recovery_executions WHERE incident_id = $1 AND kind = ANY($2::text[]) AND status = ANY($3::text[])
+       UNION ALL SELECT 1 FROM recovery_steps WHERE kiosk_id = $4 AND status = ANY($5::text[])`,
+      [i.id, FIX_KINDS, OPEN_EXECUTION, i.kiosk_id, ACTIVE_STEP],
+    );
+    if (busy.rowCount) return { status: "blocked", reason: "recovery_in_progress", checkType, playbookId: play.id };
+
+    const c: Candidate = {
+      incident_id: i.id, kiosk_id: i.kiosk_id, store_id: i.store_id, type: checkType, playbook_id: play.id, name: play.name,
+      action: play.action, params: play.params, approval_mode: "approval", requires_payment_lock: true, dry_run: play.dry_run,
+      cooldown_sec: play.cooldown_sec, approval_timeout_min: play.approval_timeout_min, kiosk_status: i.kiosk_status,
+      last_seen_at: i.last_seen_at, maintenance_until: i.maintenance_until, breaker_open_at: i.breaker_open_at,
+      lock_state: i.lock_state, interval_sec: i.interval_sec,
+    };
+    const d = await decide(client, c);
+    if (d.kind === "skip") return { status: "blocked", reason: d.reason, checkType, playbookId: play.id };
+    if (play.dry_run) {
+      await addTimeline(client, i.id, "proposal_dry_run", { investigation_id: p.investigationId, action: p.action, playbook: play.name });
+      return { status: "dry_run", reason: "playbook_in_dry_run", checkType, playbookId: play.id };
+    }
+
+    const evidence = {
+      action: play.action, params: play.params, mode: "approval", guards: guards(c), source: "investigator",
+      investigation_id: p.investigationId, reason: p.reason, steps: p.steps, check_type: checkType,
+    };
+    const sample = await latestLiveSample(client, i.kiosk_id);
+    const x = await recordExecution(client, {
+      kind: "proposal", incidentId: i.id, kioskId: i.kiosk_id, storeId: i.store_id, playbookId: play.id,
+      status: "pending_approval", evidence, checkType,
+    });
+    await client.query(
+      `INSERT INTO approvals (execution_id, expires_at, context) VALUES ($1, NOW() + make_interval(mins => $2), $3)`,
+      [x, play.approval_timeout_min, { ...evidence, playbook: play.name, print_jobs: sample?.extra?.print_jobs ?? null, observed_at: sample?.observed_at ?? null }],
+    );
+    await setIncidentStatus(client, i.id, "awaiting_approval");
+    await addTimeline(client, i.id, "approval_requested", {
+      playbook: play.name, expires_in_min: play.approval_timeout_min, source: "investigator", investigation_id: p.investigationId,
+    });
+    await enqueueNotifications(client, i.id, "approval_requested");
+    return { status: "approval_requested", reason: null, checkType, playbookId: play.id, executionId: x };
+  });
+}
+
+/**
+ * Withdraws investigator proposals still waiting for approval, when proposals are switched off for
+ * their type (or the investigator altogether). Nothing has been sent to a kiosk for them yet.
+ */
+export async function withdrawProposals(incidentType: string | null, reason: string): Promise<number> {
+  return inTransaction(async (client) => {
+    const r = await client.query(
+      `SELECT a.id, x.id AS execution_id, x.incident_id
+         FROM approvals a JOIN recovery_executions x ON x.id = a.execution_id JOIN incidents i ON i.id = x.incident_id
+        WHERE x.kind = 'proposal' AND x.status = 'pending_approval' AND a.decision IS NULL AND ($1::text IS NULL OR i.type = $1)
+        FOR UPDATE OF a, x`,
+      [incidentType],
+    );
+    for (const a of r.rows) {
+      await client.query(`UPDATE approvals SET decision = 'superseded', decided_at = NOW(), reason = $2 WHERE id = $1`, [a.id, reason]);
+      await finishExecution(client, a.execution_id, "superseded", reason);
+      await setIncidentStatus(client, a.incident_id, "open");
+      await addTimeline(client, a.incident_id, "approval_superseded", { reason, source: "investigator" });
+    }
+    return r.rows.length;
   });
 }
 
@@ -1015,7 +1170,7 @@ export async function sweepDeadlines() {
       const incidentId = x.rows[0]?.incident_id ?? null;
       if (incidentId) {
         await addTimeline(client, incidentId, "outcome_unknown", { command_id: Number(s.id), action_may_have_run: !!s.in_flight_at });
-        if (x.rows[0].kind === "playbook") await escalate(client, incidentId, "outcome_unknown", { action_may_have_run: !!s.in_flight_at });
+        if (isFix(x.rows[0].kind)) await escalate(client, incidentId, "outcome_unknown", { action_may_have_run: !!s.in_flight_at });
       }
     }
     // Commands that never reached the agent.
@@ -1031,7 +1186,7 @@ export async function sweepDeadlines() {
       if (x.rows[0]?.kind === "diagnostics" && x.rows[0].incident_id) {
         await addTimeline(client, x.rows[0].incident_id, "diagnostics_failed", { reason: "not_delivered" });
       }
-      if (x.rows[0]?.kind === "playbook") await escalate(client, x.rows[0].incident_id, "kiosk_unreachable");
+      if (isFix(x.rows[0]?.kind)) await escalate(client, x.rows[0].incident_id, "kiosk_unreachable");
     }
   });
 }

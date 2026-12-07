@@ -95,6 +95,15 @@ export const TOOL_DEFS = [
         steps: { type: "array", items: { type: "integer" } },
       }),
       case_summary: { type: "string", description: "For L2: what the people who fix it need to know. Empty for L1." },
+      proposal: obj({
+        action: {
+          type: "string",
+          enum: ["restart_app", "restart_spooler", "clear_print_queue", "store_staff_check", "technician", "none"],
+          description: "The one action you propose. Kiosk actions (restart_app, restart_spooler, clear_print_queue) go to a person for approval.",
+        },
+        reason: { type: "string" },
+        steps: { type: "array", items: { type: "integer" } },
+      }),
     }),
   },
 ].map((t) => ({ ...t, strict: true }));
