@@ -25,7 +25,7 @@ const WHO: Who[] = ["stacklens", "operator", "store_staff", "technician"];
 
 export interface Evidence {
   id: string;
-  kind: "incident" | "signal" | "kiosk" | "diagnostics" | "store" | "fleet" | "recovery" | "runbook" | "history" | "manual";
+  kind: "incident" | "signal" | "kiosk" | "diagnostics" | "store" | "fleet" | "recovery" | "runbook" | "history" | "manual" | "ticket";
   at: string | null;
   text: string;
 }
@@ -57,6 +57,9 @@ const DIAGNOSTICS_FRESH_MIN = 15;
 // A manual passage without a matching error code needs at least this search score to become evidence.
 const MANUAL_MIN_SCORE = 6;
 const MANUAL_EVIDENCE_CHARS = 900;
+// The same for a past service ticket (phase 6b); only tickets resolved as fixed with a recorded fix count.
+const TICKET_MIN_SCORE = 6;
+const TICKET_EVIDENCE_CHARS = 700;
 const BRIEF_AI_TIMEOUT_MS = 45_000;
 
 function iso(v: unknown): string | null {
@@ -298,6 +301,22 @@ async function gather(client: PoolClient, incidentId: number): Promise<Context |
   } catch (err) {
     console.warn(`⚠️ [Brief] Manual search failed for incident ${incidentId}:`, (err as Error).message);
   }
+
+  // ---- past service tickets (phase 6b): what fixed this fault before, confirmed fixes only ----
+  ctx.facts.tickets = [];
+  try {
+    const { query, codes } = incidentQuery(inc.type, (inc.details?.recent_lines as string[] | undefined) ?? []);
+    const hits = await searchKnowledge(query, { codes, limit: 3, kinds: ["tickets"], confirmedOnly: true });
+    hits.filter((h) => h.matched_codes.length > 0 || h.score >= TICKET_MIN_SCORE).forEach((h, n) => {
+      const when = h.resolved_at ? `, resolved ${String(new Date(h.resolved_at).toISOString()).slice(0, 10)}` : "";
+      const id = add(`ticket${n}`, "ticket", `Past ticket ${h.ref} "${h.heading}"${when}: ${h.text.replace(/\s+/g, " ").trim()}`, null, TICKET_EVIDENCE_CHARS);
+      const cause = h.text.match(/^Cause: (.+)$/m)?.[1]?.trim() ?? null;
+      const fix = h.text.match(/^Fix: (.+)$/m)?.[1]?.trim() ?? null;
+      ctx.facts.tickets.push({ id, ref: h.ref, title: h.heading, codes: h.matched_codes, cause, fix });
+    });
+  } catch (err) {
+    console.warn(`⚠️ [Brief] Ticket search failed for incident ${incidentId}:`, (err as Error).message);
+  }
   return ctx;
 }
 
@@ -426,6 +445,12 @@ function rulesBrief(ctx: Context): Omit<Brief, "version" | "source" | "generated
   const proc = (facts.manual ?? []).find((m: any) => m.codes.length > 0);
   if (next && proc) {
     next = { ...next, text: `${next.text} How to: ${proc.ref} ("${proc.heading}").`, evidence: [...next.evidence, proc.id] };
+  }
+
+  // A past ticket with the incident's own error code: its confirmed cause is worth ruling out.
+  const past = (facts.tickets ?? []).find((t: any) => t.codes.length > 0 && t.cause);
+  if (past && alternatives.length < 4) {
+    alternatives.push(claim(`As in past ticket ${past.ref}: ${past.cause.replace(/\.$/, "")}${past.fix ? ` (fixed by: ${past.fix.replace(/\.$/, "")})` : ""}`, past.id));
   }
 
   // Recovery is held for the store: say so in the next check.

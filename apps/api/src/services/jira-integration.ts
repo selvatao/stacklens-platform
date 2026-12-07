@@ -696,6 +696,33 @@ export class JiraIntegrationService {
         }
     }
 
+    /**
+     * Resolved tickets for the knowledge import (plan §6 phase 6b): pages through /search/jql with
+     * nextPageToken. Uses the user's own Jira settings when they have them, otherwise the server's.
+     */
+    async searchResolvedIssues(opts: { userId?: number; jql?: string; max?: number }): Promise<{ issues: any[]; projectKey: string; host: string; jql: string; truncated: boolean }> {
+        const ctx = (opts.userId ? await this.getClientForUser(opts.userId).catch(() => null) : null) ?? await this.getClientContext();
+        const jql = opts.jql?.trim() || `project = "${ctx.projectKey}" AND statusCategory = Done ORDER BY resolved DESC`;
+        const max = Math.min(Math.max(opts.max ?? 500, 1), 2000);
+        const issues: any[] = [];
+        let nextPageToken: string | undefined;
+        let truncated = false;
+        do {
+            const response = await ctx.client.get("/search/jql", {
+                params: {
+                    jql,
+                    maxResults: Math.min(100, max - issues.length),
+                    fields: "summary,status,resolution,created,updated,resolutiondate,components,description,comment,reporter,assignee,creator",
+                    ...(nextPageToken ? { nextPageToken } : {}),
+                },
+            });
+            issues.push(...(response.data?.issues ?? []));
+            nextPageToken = response.data?.nextPageToken || undefined;
+            if (issues.length >= max && nextPageToken) truncated = true;
+        } while (nextPageToken && issues.length < max);
+        return { issues: issues.slice(0, max), projectKey: ctx.projectKey, host: ctx.host, jql, truncated };
+    }
+
     // ==================== HELPER METHODS ====================
 
     /**

@@ -1046,8 +1046,41 @@ export const knowledgeSources = pgTable("knowledge_sources", {
     uploadedBy: integer("uploaded_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     deactivatedAt: timestamp("deactivated_at", { withTimezone: true }),
+    details: jsonb("details"),
 }, (t) => ({
     refVersionIdx: uniqueIndex("knowledge_sources_doc_ref_version_key").on(t.docRef, t.version),
+}));
+
+// Phase 6b: past service tickets, redacted before they're stored; each is also one knowledge chunk.
+export const ticketRecords = pgTable("ticket_records", {
+    id: serial("id").primaryKey(),
+    sourceId: integer("source_id").notNull().references(() => knowledgeSources.id, { onDelete: "cascade" }),
+    chunkId: integer("chunk_id").references(() => knowledgeChunks.id, { onDelete: "set null" }),
+    ticketKey: text("ticket_key").notNull(),
+    title: text("title").notNull(),
+    status: text("status"),
+    resolution: text("resolution"),
+    outcome: text("outcome").notNull(),
+    confirmedFix: boolean("confirmed_fix").notNull().default(false),
+    reopened: boolean("reopened").notNull().default(false),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    storeNumber: text("store_number"),
+    kioskNumber: text("kiosk_number"),
+    component: text("component"),
+    device: text("device"),
+    appVersion: text("app_version"),
+    firmware: text("firmware"),
+    errorCodes: text("error_codes").array().notNull().default(sql`'{}'::text[]`),
+    symptom: text("symptom"),
+    cause: text("cause"),
+    fix: text("fix"),
+    notes: text("notes"),
+    summarySource: text("summary_source").notNull().default("columns"),
+    redactions: integer("redactions").notNull().default(0),
+}, (t) => ({
+    sourceKeyIdx: uniqueIndex("ticket_records_source_id_ticket_key_key").on(t.sourceId, t.ticketKey),
+    chunkIdx: index("ticket_records_chunk_idx").on(t.chunkId),
 }));
 
 export const knowledgeChunks = pgTable("knowledge_chunks", {

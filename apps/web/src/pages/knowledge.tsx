@@ -8,12 +8,13 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { BookOpen, FileUp, Search } from "lucide-react";
+import { BookOpen, FileUp, Search, Ticket } from "lucide-react";
 import AdaptiveLayout from "@/components/adaptive-layout";
 import { useToast } from "@/hooks/use-toast";
 import { authenticatedRequest, authManager } from "@/lib/auth";
 
-// Knowledge: equipment manuals the brief and the AI investigator cite (kiosk POC plan §6 phase 6a).
+// Knowledge: equipment manuals and past service tickets the brief and the AI investigator cite
+// (kiosk POC plan §6 phases 6a and 6b).
 
 interface Source {
   id: number;
@@ -27,6 +28,7 @@ interface Source {
   device_models: string[];
   active: boolean;
   passage_count: number;
+  details: { tickets?: number; confirmed_fixes?: number; redactions?: number; summarised_by_claude?: number; jql?: string } | null;
   created_at: string;
   uploaded_by: string | null;
 }
@@ -40,9 +42,26 @@ interface Passage {
   error_codes: string[];
   device_models?: string[];
   words?: number;
+  outcome?: string | null;
+  confirmed_fix?: boolean | null;
+}
+
+const OUTCOME: Record<string, string> = {
+  fixed: "fixed",
+  wont_fix: "won't fix",
+  duplicate: "duplicate",
+  cannot_reproduce: "couldn't reproduce",
+  open: "open",
+  other: "closed",
+};
+
+function OutcomeBadge({ p }: { p: Passage }) {
+  if (!p.outcome) return null;
+  return <Badge variant={p.confirmed_fix ? "default" : "secondary"}>{p.confirmed_fix ? "confirmed fix" : OUTCOME[p.outcome] ?? p.outcome}</Badge>;
 }
 
 interface Hit extends Passage {
+  kind: string;
   title: string;
   version: number;
   matched_codes: string[];
@@ -158,6 +177,104 @@ function UploadCard() {
   );
 }
 
+type TicketImport = { doc_ref: string; version: number; tickets: number; confirmed_fixes: number; redactions: number; summarised_by_claude: number; replaced: Array<{ version: number }> };
+
+function TicketImportCard() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [docRef, setDocRef] = useState("");
+  const [jql, setJql] = useState("");
+  const { data: status } = useQuery<{ jira_configured: boolean; ai: { enabled: boolean; configured: boolean; model: string } }>({
+    queryKey: ["/api/knowledge/tickets/status"],
+    queryFn: () => authenticatedRequest("GET", "/api/knowledge/tickets/status"),
+  });
+  const done = (r: TicketImport) => {
+    toast({
+      title: `Imported ${r.doc_ref} version ${r.version}`,
+      description: `${r.tickets} tickets, ${r.confirmed_fixes} confirmed fixes, ${r.redactions} personal details removed${r.summarised_by_claude ? `, ${r.summarised_by_claude} summarised by Claude` : ""}.${r.replaced.length ? ` Version ${r.replaced.map((x) => x.version).join(", ")} switched off.` : ""}`,
+    });
+    setFile(null);
+    if (fileRef.current) fileRef.current.value = "";
+    queryClient.invalidateQueries({ queryKey: ["/api/knowledge/sources"] });
+  };
+  const fail = (e: Error) => toast({ title: "Not imported", description: e.message, variant: "destructive" });
+  const csv = useMutation({
+    mutationFn: () => {
+      const form = new FormData();
+      form.append("file", file as File);
+      if (docRef.trim()) form.append("doc_ref", docRef.trim());
+      return authenticatedRequest("POST", "/api/knowledge/tickets/csv", form);
+    },
+    onSuccess: done,
+    onError: fail,
+  });
+  const jira = useMutation({
+    mutationFn: () => authenticatedRequest("POST", "/api/knowledge/tickets/jira", { doc_ref: docRef.trim() || undefined, jql: jql.trim() || undefined }),
+    onSuccess: done,
+    onError: fail,
+  });
+  const busy = csv.isPending || jira.isPending;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Ticket className="h-5 w-5" /> Import past service tickets
+        </CardTitle>
+        <CardDescription>
+          A CSV export from any ticket system, or resolved issues straight from Jira. Names, phone numbers, email addresses and card numbers are removed
+          before anything is stored or sent to a model; reporter, assignee and other person columns are never stored. A ticket counts as a confirmed fix
+          only when it was resolved as fixed and says what fixed it.
+          {status?.ai.enabled
+            ? ` Tickets without a cause or fix column are summarised by Claude (${status.ai.model}) after redaction.`
+            : " Tickets without a fix column use their last comment as the fix."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="tk-file">CSV file</Label>
+            <Input
+              id="tk-file"
+              ref={fileRef}
+              type="file"
+              accept=".csv,.tsv,.txt"
+              onChange={(e) => {
+                const f = e.target.files?.[0] ?? null;
+                setFile(f);
+                if (f && !docRef) setDocRef((f.name.replace(/\.[^.]+$/, "").split(/[^A-Za-z0-9]+/).find(Boolean) ?? "").toUpperCase().slice(0, 16));
+              }}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="tk-ref">Short name</Label>
+            <Input id="tk-ref" value={docRef} onChange={(e) => setDocRef(e.target.value.toUpperCase())} placeholder="SR" maxLength={16} />
+            <p className="text-xs text-muted-foreground">Groups this import's versions. Citations use each ticket's own key, for example SR-1021.</p>
+          </div>
+        </div>
+        <Button type="button" disabled={!file || busy} onClick={() => csv.mutate()}>
+          {csv.isPending ? "Importing…" : "Import CSV"}
+        </Button>
+        <div className="space-y-1.5 border-t pt-4">
+          <Label htmlFor="tk-jql">From Jira</Label>
+          {status && !status.jira_configured ? (
+            <p className="text-sm text-muted-foreground">Jira isn't set up on this server. Add the JIRA_* settings, or your own Jira settings, to import from it.</p>
+          ) : (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input id="tk-jql" value={jql} onChange={(e) => setJql(e.target.value)} placeholder="Resolved issues in the project (or your own JQL)" />
+              <Button type="button" variant="outline" disabled={busy} onClick={() => jira.mutate()}>
+                {jira.isPending ? "Importing…" : "Import from Jira"}
+              </Button>
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function PassagesDialog({ source, onClose }: { source: Source | null; onClose: () => void }) {
   const { data, isLoading } = useQuery<{ passages: Passage[] }>({
     queryKey: ["/api/knowledge/sources", source?.id, "passages"],
@@ -173,7 +290,7 @@ function PassagesDialog({ source, onClose }: { source: Source | null; onClose: (
           </DialogTitle>
           <DialogDescription>
             Version {source?.version}
-            {source?.version_label ? ` (${source.version_label})` : ""} · {source?.passage_count} passages
+            {source?.version_label ? ` (${source.version_label})` : ""} · {source?.passage_count} {source?.kind === "tickets" ? "tickets" : "passages"}
           </DialogDescription>
         </DialogHeader>
         {isLoading ? (
@@ -184,7 +301,9 @@ function PassagesDialog({ source, onClose }: { source: Source | null; onClose: (
               <div key={p.id} className="space-y-1 border-b pb-3 last:border-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{p.ref}</span>
+                  {p.outcome ? <span className="text-sm">{p.heading}</span> : null}
                   <span className="text-sm text-muted-foreground">{p.section_path}</span>
+                  <OutcomeBadge p={p} />
                   {p.error_codes.map((c) => (
                     <Badge key={c} variant="outline" className="font-mono text-xs">
                       {c}
@@ -212,7 +331,7 @@ function SourcesCard({ isAdmin }: { isAdmin: boolean }) {
   const toggle = useMutation({
     mutationFn: ({ id, active }: { id: number; active: boolean }) => authenticatedRequest("PUT", `/api/knowledge/sources/${id}`, { active }),
     onSuccess: (_r, v) => {
-      toast({ title: v.active ? "Switched on" : "Switched off", description: v.active ? "Other versions of this manual are off." : "Its passages are no longer searched or cited." });
+      toast({ title: v.active ? "Switched on" : "Switched off", description: v.active ? "Other versions under this short name are off." : "Its passages are no longer searched or cited." });
       queryClient.invalidateQueries({ queryKey: ["/api/knowledge/sources"] });
     },
     onError: (e: Error) => toast({ title: "Not changed", description: e.message, variant: "destructive" }),
@@ -223,25 +342,27 @@ function SourcesCard({ isAdmin }: { isAdmin: boolean }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <BookOpen className="h-5 w-5" /> Manuals
+          <BookOpen className="h-5 w-5" /> Manuals and tickets
         </CardTitle>
-        <CardDescription>Only switched-on manuals are searched and cited. Open a manual to read its passages.</CardDescription>
+        <CardDescription>Only switched-on sources are searched and cited. Open one to read its passages or tickets.</CardDescription>
       </CardHeader>
       <CardContent>
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : error ? (
-          <p className="text-sm text-destructive">Couldn't load manuals: {(error as Error).message}</p>
+          <p className="text-sm text-destructive">Couldn't load sources: {(error as Error).message}</p>
         ) : sources.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No manuals yet.{isAdmin ? " Import one above." : " An admin can import them."}</p>
+          <p className="text-sm text-muted-foreground">No manuals or tickets yet.{isAdmin ? " Import some above." : " An admin can import them."}</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Short name</TableHead>
+                <TableHead>Kind</TableHead>
                 <TableHead>Title</TableHead>
                 <TableHead>Version</TableHead>
                 <TableHead className="text-right">Passages</TableHead>
+                <TableHead className="text-right">Fixes</TableHead>
                 <TableHead>Devices</TableHead>
                 <TableHead>Imported</TableHead>
                 <TableHead>Searched</TableHead>
@@ -251,6 +372,7 @@ function SourcesCard({ isAdmin }: { isAdmin: boolean }) {
               {sources.map((s) => (
                 <TableRow key={s.id} className={s.active ? "" : "text-muted-foreground"}>
                   <TableCell className="font-medium">{s.doc_ref}</TableCell>
+                  <TableCell>{s.kind === "tickets" ? "Tickets" : "Manual"}</TableCell>
                   <TableCell className="min-w-[14rem]">
                     <button type="button" className="text-left text-primary underline-offset-2 hover:underline" onClick={() => setOpen(s)}>
                       {s.title}
@@ -261,6 +383,7 @@ function SourcesCard({ isAdmin }: { isAdmin: boolean }) {
                     {s.version_label ? <span className="text-muted-foreground"> · {s.version_label}</span> : null}
                   </TableCell>
                   <TableCell className="text-right">{s.passage_count}</TableCell>
+                  <TableCell className="text-right">{s.kind === "tickets" ? s.details?.confirmed_fixes ?? "—" : "—"}</TableCell>
                   <TableCell>{s.device_models.join(", ") || "—"}</TableCell>
                   <TableCell className="whitespace-nowrap">
                     {when(s.created_at)}
@@ -292,11 +415,15 @@ function SourcesCard({ isAdmin }: { isAdmin: boolean }) {
 function SearchCard() {
   const [q, setQ] = useState("");
   const [model, setModel] = useState("");
-  const [asked, setAsked] = useState<{ q: string; model: string } | null>(null);
+  const [kind, setKind] = useState("manual");
+  const [asked, setAsked] = useState<{ q: string; model: string; kind: string } | null>(null);
   const { data, isFetching, error } = useQuery<{ hits: Hit[] }>({
-    queryKey: ["/api/knowledge/search", asked?.q, asked?.model],
+    queryKey: ["/api/knowledge/search", asked?.q, asked?.model, asked?.kind],
     queryFn: () =>
-      authenticatedRequest("GET", `/api/knowledge/search?q=${encodeURIComponent(asked!.q)}${asked!.model ? `&device_model=${encodeURIComponent(asked!.model)}` : ""}&limit=5`),
+      authenticatedRequest(
+        "GET",
+        `/api/knowledge/search?q=${encodeURIComponent(asked!.q)}${asked!.model ? `&device_model=${encodeURIComponent(asked!.model)}` : ""}&kind=${asked!.kind}&limit=5`,
+      ),
     enabled: !!asked,
   });
   return (
@@ -305,17 +432,29 @@ function SearchCard() {
         <CardTitle className="flex items-center gap-2">
           <Search className="h-5 w-5" /> Try a search
         </CardTitle>
-        <CardDescription>The same search the brief and the investigator use. Error codes such as PAY_TIMEOUT count most.</CardDescription>
+        <CardDescription>
+          The same search the brief and the investigator use. Error codes such as PAY_TIMEOUT count most. The brief uses only confirmed fixes from past tickets.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <form
           className="flex flex-col gap-2 sm:flex-row"
           onSubmit={(e) => {
             e.preventDefault();
-            if (q.trim()) setAsked({ q: q.trim(), model: model.trim() });
+            if (q.trim()) setAsked({ q: q.trim(), model: model.trim(), kind });
           }}
         >
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="PAY_TIMEOUT terminal says not paired" aria-label="Search the manuals" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="PAY_TIMEOUT terminal says not paired" aria-label="Search the knowledge" />
+          <select
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:w-44"
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
+            aria-label="What to search"
+          >
+            <option value="manual">Manuals</option>
+            <option value="tickets">Past tickets</option>
+            <option value="manual,tickets">Both</option>
+          </select>
           <Input className="sm:w-40" value={model} onChange={(e) => setModel(e.target.value)} placeholder="Device (optional)" aria-label="Device model" />
           <Button type="submit" disabled={!q.trim() || isFetching}>
             Search
@@ -329,8 +468,9 @@ function SearchCard() {
               <span className="text-sm text-muted-foreground">{n + 1}.</span>
               <span className="font-medium">{h.ref}</span>
               <span className="text-sm text-muted-foreground">
-                {h.section_path} · {h.title} v{h.version}
+                {h.kind === "tickets" ? h.heading : h.section_path} · {h.title} v{h.version}
               </span>
+              <OutcomeBadge p={h} />
               {h.matched_codes.map((c) => (
                 <Badge key={c} className="font-mono text-xs">
                   {c}
@@ -350,21 +490,23 @@ export default function KnowledgePage() {
   const user = authManager.getUser();
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
   return (
-    <AdaptiveLayout title="Knowledge" subtitle="Manuals the incident brief and the AI investigator search and cite">
+    <AdaptiveLayout title="Knowledge" subtitle="Manuals and past tickets the incident brief and the AI investigator search and cite">
       <div className="container mx-auto space-y-6 p-6">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <BookOpen className="h-5 w-5" /> How StackLens uses manuals
+              <BookOpen className="h-5 w-5" /> How StackLens uses manuals and tickets
             </CardTitle>
             <CardDescription>
-              Nothing is trained on these documents. When an incident needs it, StackLens searches the switched-on manuals and gives the best passages to
-              the brief and the AI investigator as evidence, and every statement that relies on one names its reference. Switching a manual off removes it
-              from new briefs and investigations at once.
+              Nothing is trained on these documents. When an incident needs it, StackLens searches the switched-on manuals and past tickets and gives the
+              best passages to the brief and the AI investigator as evidence, and every statement that relies on one names its reference (SK20 §4.1, or a
+              ticket key such as SR-1021). Manuals say how to check or fix a fault; past tickets say what caused and fixed similar faults before. Switching a
+              source off removes it from new briefs and investigations at once.
             </CardDescription>
           </CardHeader>
         </Card>
         {isAdmin && <UploadCard />}
+        {isAdmin && <TicketImportCard />}
         <SourcesCard isAdmin={isAdmin} />
         <SearchCard />
       </div>

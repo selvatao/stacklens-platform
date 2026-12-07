@@ -1,11 +1,13 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import multer from "multer";
-import { KnowledgeError, MANUAL_TYPES, fileType, importManual, listSources, searchKnowledge, setSourceActive, sourcePassages } from "../services/knowledge/knowledge.js";
+import { KnowledgeError, MANUAL_TYPES, fileType, importManual, listSources, searchKnowledge, setSourceActive, sourcePassages, type KnowledgeKind } from "../services/knowledge/knowledge.js";
+import { importTicketCsv, importTicketJira } from "../services/knowledge/tickets.js";
+import { ticketAiState } from "../services/knowledge/ticket-claude.js";
 
 /**
- * Knowledge from equipment manuals (plan §6 phase 6a). Mounted at /api/knowledge; the API gate has
- * checked the login. Anyone signed in may search and read passages; importing a manual or switching
- * one on or off needs an admin, because it changes what the brief and the investigator cite.
+ * Knowledge from equipment manuals and past service tickets (plan §6 phases 6a and 6b). Mounted at /api/knowledge; the API gate has
+ * checked the login. Anyone signed in may search and read passages; importing manuals or tickets, or
+ * switching a source on or off, needs an admin, because it changes what the brief and the investigator cite.
  */
 const router = Router();
 
@@ -15,6 +17,15 @@ const upload = multer({
   fileFilter: (_req, file, cb) => {
     if (fileType(file.originalname)) cb(null, true);
     else cb(new KnowledgeError(400, `Unsupported file type. Use ${Object.keys(MANUAL_TYPES).join(", ")}.`));
+  },
+});
+
+const csvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (/\.(csv|tsv|txt)$/i.test(file.originalname)) cb(null, true);
+    else cb(new KnowledgeError(400, "Upload the tickets as a CSV file (.csv)."));
   },
 });
 
@@ -78,6 +89,49 @@ router.post("/sources", requireAdmin, (req, res, next) => {
   }
 });
 
+router.get("/tickets/status", async (_req, res) => {
+  const { jiraService } = await import("../services/jira-integration.js");
+  const ai = ticketAiState();
+  res.json({ jira_configured: jiraService.isConfigured(), ai: { enabled: ai.enabled, configured: ai.configured, model: ai.model } });
+});
+
+router.post("/tickets/csv", requireAdmin, (req, res, next) => {
+  csvUpload.single("file")(req, res, (err) => (err ? fail(res, err, "Upload") : next()));
+}, async (req, res) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: "Choose a CSV file of tickets to upload" });
+      return;
+    }
+    const out = await importTicketCsv(req.file.buffer, req.file.originalname, {
+      docRef: req.body?.doc_ref || null,
+      title: req.body?.title || null,
+      userId: req.user?.id ?? null,
+    });
+    console.log(`📚 [Knowledge] Imported tickets ${out.doc_ref} v${out.version} (${out.tickets} tickets, ${out.redactions} redactions) by ${req.user?.username ?? "unknown"}`);
+    res.status(201).json(out);
+  } catch (err) {
+    fail(res, err, "Importing the tickets");
+  }
+});
+
+router.post("/tickets/jira", requireAdmin, async (req, res) => {
+  try {
+    const max = Number(req.body?.max ?? 500);
+    const out = await importTicketJira({
+      userId: req.user?.id ?? null,
+      jql: typeof req.body?.jql === "string" ? req.body.jql.slice(0, 1000) : null,
+      docRef: req.body?.doc_ref || null,
+      title: req.body?.title || null,
+      max: Number.isFinite(max) ? max : 500,
+    });
+    console.log(`📚 [Knowledge] Imported Jira tickets ${out.doc_ref} v${out.version} (${out.tickets} tickets) by ${req.user?.username ?? "unknown"}`);
+    res.status(201).json(out);
+  } catch (err) {
+    fail(res, err, "Importing from Jira");
+  }
+});
+
 router.get("/sources/:id/passages", async (req, res) => {
   const id = intId(req.params.id);
   if (!id) {
@@ -116,6 +170,8 @@ router.get("/search", async (req, res) => {
     const hits = await searchKnowledge(q, {
       deviceModel: req.query.device_model ? String(req.query.device_model) : null,
       limit: req.query.limit ? Number(req.query.limit) : 5,
+      kinds: String(req.query.kind ?? "manual").split(",").filter((k): k is KnowledgeKind => k === "manual" || k === "tickets"),
+      confirmedOnly: req.query.confirmed === "1" || req.query.confirmed === "true",
     });
     res.json({ query: q, hits });
   } catch (err) {

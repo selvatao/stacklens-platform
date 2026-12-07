@@ -94,6 +94,8 @@ export async function importManual(input: ImportInput) {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('knowledge:' || $1))", [docRef]);
     const same = await client.query(`SELECT id, version FROM knowledge_sources WHERE doc_ref = $1 AND active AND sha256 = $2`, [docRef, sha256]);
     if (same.rows[0]) throw new KnowledgeError(409, `This text is already imported as ${docRef} version ${same.rows[0].version}.`);
+    const kind = await client.query(`SELECT kind FROM knowledge_sources WHERE doc_ref = $1 LIMIT 1`, [docRef]);
+    if (kind.rows[0] && kind.rows[0].kind !== "manual") throw new KnowledgeError(409, `${docRef} is the short name of a ticket import; choose another for this manual.`);
     const v = await client.query(`SELECT COALESCE(MAX(version), 0) + 1 AS v FROM knowledge_sources WHERE doc_ref = $1`, [docRef]);
     const replaced = await client.query(
       `UPDATE knowledge_sources SET active = FALSE, deactivated_at = NOW() WHERE doc_ref = $1 AND active RETURNING id, version`,
@@ -131,7 +133,8 @@ export async function importManual(input: ImportInput) {
   }
 }
 
-export function refFor(docRef: string, sectionNum: string | null, heading: string): string {
+export function refFor(docRef: string, sectionNum: string | null, heading: string, kind = "manual"): string {
+  if (kind === "tickets" && sectionNum) return sectionNum;
   if (!sectionNum) return `${docRef} "${heading}"`;
   return /^Appendix/.test(sectionNum) ? `${docRef} ${sectionNum}` : `${docRef} §${sectionNum}`;
 }
@@ -139,7 +142,7 @@ export function refFor(docRef: string, sectionNum: string | null, heading: strin
 export async function listSources() {
   const r = await pool.query(
     `SELECT s.id, s.kind, s.doc_ref, s.title, s.version_label, s.version, s.file_name, s.file_type, s.device_models, s.trust, s.active,
-            s.passage_count, s.created_at, s.deactivated_at, u.username AS uploaded_by
+            s.passage_count, s.details, s.created_at, s.deactivated_at, u.username AS uploaded_by
        FROM knowledge_sources s LEFT JOIN users u ON u.id = s.uploaded_by
       ORDER BY s.active DESC, s.doc_ref, s.version DESC`,
   );
@@ -147,13 +150,17 @@ export async function listSources() {
 }
 
 export async function sourcePassages(id: number) {
-  const s = await pool.query(`SELECT id, doc_ref, title, version, version_label, active FROM knowledge_sources WHERE id = $1`, [id]);
+  const s = await pool.query(`SELECT id, kind, doc_ref, title, version, version_label, active FROM knowledge_sources WHERE id = $1`, [id]);
   if (!s.rows[0]) throw new KnowledgeError(404, "Source not found");
   const c = await pool.query(
-    `SELECT id, seq, section_num, heading, section_path, text, error_codes, device_models, words FROM knowledge_chunks WHERE source_id = $1 ORDER BY seq`,
+    `SELECT c.id, c.seq, c.section_num, c.heading, c.section_path, c.text, c.error_codes, c.device_models, c.words,
+            t.outcome, t.confirmed_fix, t.summary_source, t.redactions
+       FROM knowledge_chunks c LEFT JOIN ticket_records t ON t.chunk_id = c.id
+      WHERE c.source_id = $1 ORDER BY c.seq`,
     [id],
   );
-  return { source: s.rows[0], passages: c.rows.map((p) => ({ ...p, ref: refFor(s.rows[0].doc_ref, p.section_num, p.heading) })) };
+  const s0 = s.rows[0];
+  return { source: s0, passages: c.rows.map((p) => ({ ...p, ref: refFor(s0.doc_ref, p.section_num, p.heading, s0.kind) })) };
 }
 
 /** Switching a version on switches the document's other versions off: one version per short name is active. */
@@ -176,8 +183,11 @@ export async function setSourceActive(id: number, active: boolean) {
   }
 }
 
+export type KnowledgeKind = "manual" | "tickets";
+
 export interface SearchHit {
   id: number;
+  kind: KnowledgeKind;
   ref: string;
   doc_ref: string;
   title: string;
@@ -190,6 +200,10 @@ export interface SearchHit {
   error_codes: string[];
   matched_codes: string[];
   score: number;
+  /** Tickets only. */
+  outcome?: string | null;
+  confirmed_fix?: boolean | null;
+  resolved_at?: string | null;
 }
 
 export interface SearchOptions {
@@ -197,6 +211,10 @@ export interface SearchOptions {
   limit?: number;
   /** Error codes to boost, in addition to those found in the query text. */
   codes?: string[];
+  /** Which kinds of source to search; manuals only by default. */
+  kinds?: KnowledgeKind[];
+  /** Tickets: only those resolved as fixed with a recorded cause or fix. */
+  confirmedOnly?: boolean;
 }
 
 /**
@@ -210,16 +228,18 @@ export async function searchKnowledge(query: string, opts: SearchOptions = {}): 
   const codes = Array.from(new Set([...errorCodesIn(q), ...(opts.codes ?? [])])).slice(0, 10);
   const model = opts.deviceModel?.trim().toUpperCase() || null;
   const limit = Math.min(Math.max(Math.round(opts.limit ?? 5), 1), 20);
+  const kinds = opts.kinds?.length ? opts.kinds.filter((k) => k === "manual" || k === "tickets") : ["manual"];
   if (!q.trim() && !codes.length) return [];
   const r = await pool.query(
     `WITH ql AS (SELECT DISTINCT lexeme FROM unnest(to_tsvector('english', $1::text))),
      tsq AS (SELECT to_tsquery('simple', string_agg(quote_literal(lexeme), ' | ')) AS q FROM ql),
      stats AS (SELECT COUNT(*)::float8 AS n, GREATEST(COALESCE(AVG(c.words), 1), 1)::float8 AS avgdl
-                 FROM knowledge_chunks c JOIN knowledge_sources s ON s.id = c.source_id WHERE s.active),
+                 FROM knowledge_chunks c JOIN knowledge_sources s ON s.id = c.source_id WHERE s.active AND s.kind = ANY($5::text[])),
      cand AS (
        SELECT c.id, c.words, c.section_path, c.text, c.error_codes, c.device_models, s.device_models AS source_models
          FROM knowledge_chunks c JOIN knowledge_sources s ON s.id = c.source_id, tsq
-        WHERE s.active
+        WHERE s.active AND s.kind = ANY($5::text[])
+          AND (NOT $6::boolean OR EXISTS (SELECT 1 FROM ticket_records tr WHERE tr.chunk_id = c.id AND tr.confirmed_fix))
           AND ((tsq.q IS NOT NULL AND to_tsvector('english', c.search_text) @@ tsq.q) OR c.error_codes && $2::text[])
           AND ($3::text IS NULL OR $3 = ANY(c.device_models) OR $3 = ANY(s.device_models)
                OR (cardinality(c.device_models) = 0 AND cardinality(s.device_models) = 0))),
@@ -233,18 +253,20 @@ export async function searchKnowledge(query: string, opts: SearchOptions = {}): 
      bm AS (
        SELECT t.id, SUM(LN(1 + (st.n - d.df + 0.5) / (d.df + 0.5)) * t.tf * 2.2 / (t.tf + 1.2 * (0.25 + 0.75 * t.words / st.avgdl))) AS score
          FROM terms t JOIN df d USING (lexeme), stats st GROUP BY t.id)
-     SELECT k.id, k.section_num, k.heading, k.section_path, k.text, k.error_codes, s.doc_ref, s.title, s.version, s.version_label,
+     SELECT k.id, s.kind, k.section_num, k.heading, k.section_path, k.text, k.error_codes, s.doc_ref, s.title, s.version, s.version_label,
+            tr.outcome, tr.confirmed_fix, tr.resolved_at,
             ARRAY(SELECT unnest(k.error_codes) INTERSECT SELECT unnest($2::text[])) AS matched_codes,
             COALESCE(bm.score, 0)
               + 3 * cardinality(ARRAY(SELECT unnest(k.error_codes) INTERSECT SELECT unnest($2::text[])))
               + CASE WHEN $3::text IS NOT NULL AND $3 = ANY(c.device_models) THEN 0.5 ELSE 0 END AS score
        FROM cand c JOIN knowledge_chunks k ON k.id = c.id JOIN knowledge_sources s ON s.id = k.source_id
        LEFT JOIN bm ON bm.id = c.id
+       LEFT JOIN ticket_records tr ON tr.chunk_id = k.id
       ORDER BY score DESC, k.id
       LIMIT $4`,
-    [q, codes, model, limit],
+    [q, codes, model, limit, kinds, !!opts.confirmedOnly],
   );
-  return r.rows.map((h) => ({ ...h, score: Math.round(Number(h.score) * 1000) / 1000, ref: refFor(h.doc_ref, h.section_num, h.heading) }));
+  return r.rows.map((h) => ({ ...h, score: Math.round(Number(h.score) * 1000) / 1000, ref: refFor(h.doc_ref, h.section_num, h.heading, h.kind) }));
 }
 
 // ---------- incidents ----------
@@ -274,8 +296,8 @@ export function incidentQuery(type: string, lines: string[]): { query: string; c
   return { query: [TYPE_WORDS[type] ?? type.replace(/_/g, " "), ...cleaned].join(" ").trim(), codes };
 }
 
-/** True when any manual is switched on, so callers can skip the search otherwise. */
-export async function hasActiveKnowledge(): Promise<boolean> {
-  const r = await pool.query(`SELECT EXISTS (SELECT 1 FROM knowledge_sources WHERE active) AS e`);
+/** True when any source of the kind is switched on, so callers can skip the search otherwise. */
+export async function hasActiveKnowledge(kind: KnowledgeKind = "manual"): Promise<boolean> {
+  const r = await pool.query(`SELECT EXISTS (SELECT 1 FROM knowledge_sources WHERE active AND kind = $1) AS e`, [kind]);
   return !!r.rows[0]?.e;
 }

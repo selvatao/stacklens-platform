@@ -71,6 +71,15 @@ export const TOOL_DEFS = [
     }),
   },
   {
+    name: "search_tickets",
+    description: "Search past service tickets (redacted) for similar faults: what caused them and what fixed them. Returns ticket keys (for example SR-1021) with outcome, cause and fix. Only tickets resolved as fixed with a recorded fix, unless include_unconfirmed is true. A past ticket shows what caused a similar fault before, not what caused this one.",
+    input_schema: obj({
+      query: { type: "string", description: "Error codes, symptoms, device and version, for example 'AUTH_EXPIRED staff override token expired clock'" },
+      error_code: { type: "string", description: "An error code to match exactly, such as AUTH_EXPIRED, or empty" },
+      include_unconfirmed: { type: "boolean", description: "Also return tickets closed without a confirmed fix (won't fix, duplicate, couldn't reproduce)" },
+    }),
+  },
+  {
     name: "submit_findings",
     description: "Finish the investigation with your findings. Cite the step numbers of the tool results each claim rests on; claims without a valid citation are discarded.",
     input_schema: obj({
@@ -352,6 +361,28 @@ async function dispatch(name: string, input: any, ctx: ToolContext): Promise<unk
           manual: `${h.title} (version ${h.version}${h.version_label ? `, ${h.version_label}` : ""})`,
           section: h.section_path,
           text: h.text.length > 1300 ? `${h.text.slice(0, 1300)}…` : h.text,
+        })),
+      };
+    }
+    case "search_tickets": {
+      const query = String(input.query ?? "").trim().slice(0, 300);
+      const code = String(input.error_code ?? "").trim().toUpperCase().slice(0, 40);
+      if (!query && !code) throw new ToolError("Give a query or an error code.");
+      const hits = await searchKnowledge(query || code, {
+        codes: code ? [code] : [], limit: 5, kinds: ["tickets"], confirmedOnly: input.include_unconfirmed !== true,
+      });
+      if (!hits.length) {
+        return { query, tickets: [], note: (await hasActiveKnowledge("tickets")) ? "No past ticket matches." : "No service tickets have been imported yet." };
+      }
+      return {
+        query,
+        tickets: hits.map((h) => ({
+          ticket: h.ref,
+          title: h.heading,
+          outcome: h.outcome,
+          confirmed_fix: h.confirmed_fix,
+          resolved: h.resolved_at ? new Date(h.resolved_at).toISOString().slice(0, 10) : null,
+          text: h.text.length > 1100 ? `${h.text.slice(0, 1100)}…` : h.text,
         })),
       };
     }

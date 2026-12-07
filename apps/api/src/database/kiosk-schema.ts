@@ -614,7 +614,7 @@ const KIOSK_SCHEMA_STATEMENTS = [
   // new version and switches the old one off; old versions stay for the audit trail.
   `CREATE TABLE IF NOT EXISTS knowledge_sources (
      id SERIAL PRIMARY KEY,
-     kind TEXT NOT NULL DEFAULT 'manual',          -- manual (ticket_import comes in phase 6b)
+     kind TEXT NOT NULL DEFAULT 'manual',          -- manual | tickets (phase 6b)
      doc_ref TEXT NOT NULL,                        -- short name used in citations, e.g. SK20
      title TEXT NOT NULL,
      version_label TEXT,
@@ -649,6 +649,41 @@ const KIOSK_SCHEMA_STATEMENTS = [
    )`,
   `CREATE INDEX IF NOT EXISTS knowledge_chunks_fts_idx ON knowledge_chunks USING GIN (to_tsvector('english', search_text))`,
   `CREATE INDEX IF NOT EXISTS knowledge_chunks_codes_idx ON knowledge_chunks USING GIN (error_codes)`,
+
+  // ---------- phase 6b: past service tickets (plan §6 phase 6) ----------
+  // One row per imported ticket, redacted before it's stored: no names, phone numbers, email
+  // addresses or card numbers. Each ticket is also one passage in knowledge_chunks, so the same
+  // search finds it; this row keeps the structured fields and whether the fix worked.
+  `CREATE TABLE IF NOT EXISTS ticket_records (
+     id SERIAL PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,
+     chunk_id INTEGER REFERENCES knowledge_chunks(id) ON DELETE SET NULL,
+     ticket_key TEXT NOT NULL,
+     title TEXT NOT NULL,
+     status TEXT,
+     resolution TEXT,
+     outcome TEXT NOT NULL,                        -- fixed | wont_fix | duplicate | cannot_reproduce | open | other
+     confirmed_fix BOOLEAN NOT NULL DEFAULT FALSE,
+     reopened BOOLEAN NOT NULL DEFAULT FALSE,
+     opened_at TIMESTAMPTZ,
+     resolved_at TIMESTAMPTZ,
+     store_number TEXT,
+     kiosk_number TEXT,
+     component TEXT,
+     device TEXT,
+     app_version TEXT,
+     firmware TEXT,
+     error_codes TEXT[] NOT NULL DEFAULT '{}',
+     symptom TEXT,
+     cause TEXT,
+     fix TEXT,
+     notes TEXT,
+     summary_source TEXT NOT NULL DEFAULT 'columns', -- columns | claude | comments
+     redactions INTEGER NOT NULL DEFAULT 0,
+     UNIQUE (source_id, ticket_key)
+   )`,
+  `CREATE INDEX IF NOT EXISTS ticket_records_chunk_idx ON ticket_records (chunk_id)`,
+  `ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS details JSONB`,
 ];
 
 export async function ensureKioskSchema(): Promise<void> {
