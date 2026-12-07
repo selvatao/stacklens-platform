@@ -1,0 +1,21 @@
+{
+  "about": "Phase 6d evaluation: the questions a store worker or operator might ask in their own words, with no error codes and few of the manuals' terms. Each lists the manual sections a good search should return in its top 5. Fictional, like the rest of docs/samples/knowledge. Used to decide whether meaning-based search (embeddings) is worth adding to full-text search (plan §6 phase 6d).",
+  "cases": [
+    { "id": "R01", "question": "the machine will not let people tap their card, it just spins and gives up", "expected": ["SK20 §4.1", "TP7 §2"] },
+    { "id": "R02", "question": "chip cards get refused but phones and contactless are fine", "expected": ["SK20 §4.2", "TP7 §5.2", "TP7 §5.1"] },
+    { "id": "R03", "question": "the little paper slip did not come out after the order", "expected": ["SK20 §5.2", "SK20 §5.5", "SK20 §5.1"] },
+    { "id": "R04", "question": "it claims the roll is empty although we just put a new one in", "expected": ["SK20 §5.4"] },
+    { "id": "R05", "question": "the display is stuck and touching it does nothing", "expected": ["SK20 §3.3"] },
+    { "id": "R06", "question": "the ordering program closed itself and there is a red page", "expected": ["SK20 §3.2"] },
+    { "id": "R07", "question": "a manager cannot refund because it says their login ran out straight after logging in", "expected": ["SK20 §3.7"] },
+    { "id": "R08", "question": "the coupon reader beeps but nothing happens", "expected": ["SK20 §6.1"] },
+    { "id": "R09", "question": "all the machines in the shop lost connection at once", "expected": ["SK20 §7"] },
+    { "id": "R10", "question": "storage almost used up on the kiosk computer", "expected": ["SK20 §8.2"] },
+    { "id": "R11", "question": "is it okay to turn the machine off and on while someone is paying", "expected": ["SK20 §4.3", "SK20 §9", "TP7 §6"] },
+    { "id": "R12", "question": "after last night's update the card machine says it is not connected to the kiosk", "expected": ["TP7 §3.2", "TP7 §4.1", "SK20 §4.1"] },
+    { "id": "R13", "question": "a burger can't be bought because it has no cost set", "expected": ["SK20 §3.5"] },
+    { "id": "R14", "question": "the kiosk gets slower and slower over a few days until we reboot it", "expected": ["SK20 §3.8", "SK20 Appendix A"] },
+    { "id": "R15", "question": "what does the yellow bar on top of the screen mean", "expected": ["SK20 §2.2"] },
+    { "id": "R16", "question": "how do I swap a broken card machine for a new one", "expected": ["TP7 §7"] }
+  ]
+}

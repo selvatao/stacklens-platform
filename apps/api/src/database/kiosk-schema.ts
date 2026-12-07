@@ -684,6 +684,57 @@ const KIOSK_SCHEMA_STATEMENTS = [
    )`,
   `CREATE INDEX IF NOT EXISTS ticket_records_chunk_idx ON ticket_records (chunk_id)`,
   `ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS details JSONB`,
+
+  // ---------- phase 6c: close-out and runbook drafts, approved by a person (plan §6 phase 6) ----------
+  // A proposed confirmed cause, action and outcome for an incident. The operator edits it in the
+  // outcome form; approving records how much it changed (the 6c measure).
+  `CREATE TABLE IF NOT EXISTS closeout_drafts (
+     id SERIAL PRIMARY KEY,
+     incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+     status TEXT NOT NULL DEFAULT 'draft',          -- draft | approved | superseded
+     source TEXT NOT NULL,                          -- rules | claude
+     model TEXT,
+     draft JSONB NOT NULL,
+     evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+     dropped JSONB NOT NULL DEFAULT '[]'::jsonb,
+     error TEXT,
+     created_by INTEGER REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+     decided_by INTEGER REFERENCES users(id),
+     decided_at TIMESTAMPTZ,
+     similarity DOUBLE PRECISION,
+     edit_class TEXT,                               -- unchanged | small | large
+     edits JSONB
+   )`,
+  `CREATE INDEX IF NOT EXISTS closeout_drafts_incident_idx ON closeout_drafts (incident_id, id)`,
+  // A proposed next version of a runbook. Nothing reads it until an admin approves it, which adds
+  // a new row to runbooks; approval is refused if the runbook changed since the draft was made.
+  `CREATE TABLE IF NOT EXISTS runbook_drafts (
+     id SERIAL PRIMARY KEY,
+     incident_type TEXT NOT NULL,
+     base_version INTEGER,
+     status TEXT NOT NULL DEFAULT 'draft',          -- draft | approved | rejected | superseded
+     source TEXT NOT NULL,
+     model TEXT,
+     draft JSONB NOT NULL,
+     evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+     dropped JSONB NOT NULL DEFAULT '[]'::jsonb,
+     warnings JSONB NOT NULL DEFAULT '[]'::jsonb,
+     error TEXT,
+     created_by INTEGER REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+     decided_by INTEGER REFERENCES users(id),
+     decided_at TIMESTAMPTZ,
+     approved_version INTEGER,
+     reject_reason TEXT,
+     similarity DOUBLE PRECISION,
+     edit_class TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS runbook_drafts_type_idx ON runbook_drafts (incident_type, id)`,
+
+  // ---------- phase 6d: meaning-based search (plan §6 phase 6) ----------
+  // One embedding per passage, from the model named alongside it; compared in the API (no pgvector).
+  `ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding REAL[], ADD COLUMN IF NOT EXISTS embedding_model TEXT`,
 ];
 
 export async function ensureKioskSchema(): Promise<void> {

@@ -7,6 +7,8 @@ import { requestBrief } from "../services/incidents/brief.js";
 import { redactText } from "../services/redact.js";
 import { InvestigatorError, investigatorState, requestInvestigation } from "../services/incidents/investigator.js";
 import { sessionsFor } from "../services/remote/remote-sessions.js";
+import { approveCloseoutDraft, draftCloseout, latestCloseoutDraft } from "../services/knowledge/drafts.js";
+import { KnowledgeError } from "../services/knowledge/knowledge.js";
 
 /**
  * Kiosk and store incidents (plan §6 phase 2). Mounted at /api/incidents; the API gate has
@@ -356,7 +358,36 @@ const outcomeBody = z.object({
   confirmed_cause: z.string().trim().min(3).max(300),
   action_taken: z.string().trim().max(300).optional().default(""),
   outcome: z.enum(["fixed", "not_fixed", "self_resolved", "other"]),
+  /** The close-out draft this outcome was edited from (phase 6c), to record how much it changed. */
+  draft_id: z.number().int().positive().optional(),
 }).strict();
+
+/** A proposed close-out from the incident's own record (plan §6 phase 6c). The operator edits it. */
+router.post("/:id/closeout-draft", async (req, res) => {
+  const id = incidentId(req, res);
+  if (!id) return;
+  try {
+    res.status(201).json(await draftCloseout(id, req.user?.id ?? null));
+  } catch (err) {
+    if (err instanceof KnowledgeError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    console.error("❌ [Incidents] Close-out draft failed:", err);
+    res.status(500).json({ error: "Failed to draft the close-out" });
+  }
+});
+
+router.get("/:id/closeout-draft", async (req, res) => {
+  const id = incidentId(req, res);
+  if (!id) return;
+  try {
+    res.json({ draft: await latestCloseoutDraft(id) });
+  } catch (err) {
+    console.error("❌ [Incidents] Reading the close-out draft failed:", err);
+    res.status(500).json({ error: "Failed to read the close-out draft" });
+  }
+});
 
 /**
  * The operator's confirmed cause, action and outcome. Later briefs cite resolved incidents with an
@@ -384,14 +415,22 @@ router.post("/:id/outcome", async (req, res) => {
       res.status(404).json({ error: "Incident not found" });
       return;
     }
+    const fromDraft = o.draft_id
+      ? await approveCloseoutDraft(client, o.draft_id, id,
+        { confirmed_cause: redactText(o.confirmed_cause), action_taken: redactText(o.action_taken), outcome: o.outcome }, req.user?.id ?? null)
+      : null;
     await client.query(`INSERT INTO incident_timeline (incident_id, kind, detail) VALUES ($1, 'outcome_recorded', $2)`, [
       id,
-      { by: req.user?.username ?? req.user?.id, outcome: o.outcome },
+      { by: req.user?.username ?? req.user?.id, outcome: o.outcome, ...(fromDraft ? { draft_id: o.draft_id, draft_edits: fromDraft.edit_class } : {}) },
     ]);
     await client.query("COMMIT");
-    res.json({ ok: true });
+    res.json({ ok: true, ...(fromDraft ? { draft: fromDraft } : {}) });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
+    if (err instanceof KnowledgeError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     console.error("❌ [Incidents] Outcome failed:", err);
     res.status(500).json({ error: "Failed to record the outcome" });
   } finally {

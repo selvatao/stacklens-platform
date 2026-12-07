@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { ChevronDown, Compass, RefreshCw, Search, Stethoscope } from "lucide-react";
+import { ChevronDown, Compass, FileText, RefreshCw, Search, Stethoscope } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { authenticatedRequest } from "@/lib/auth";
 
@@ -541,11 +541,30 @@ export function OutcomeSection({ incidentId, recorded }: {
   const [action, setAction] = useState(recorded.action_taken ?? "");
   const [outcome, setOutcome] = useState(recorded.outcome ?? "");
   const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CloseoutDraftRun | null>(null);
+  const makeDraft = useMutation({
+    mutationFn: (): Promise<CloseoutDraftRun> => authenticatedRequest("POST", `/api/incidents/${incidentId}/closeout-draft`, {}),
+    onSuccess: (d) => {
+      setDraft(d);
+      setCause(d.draft.confirmed_cause.text);
+      setAction(d.draft.action_taken.text);
+      setOutcome(d.draft.outcome ?? "");
+      setError(null);
+      setEditing(true);
+    },
+    onError: (e: Error) => toast({ title: "No draft", description: e.message, variant: "destructive" }),
+  });
   const save = useMutation({
     mutationFn: () =>
-      authenticatedRequest("POST", `/api/incidents/${incidentId}/outcome`, { confirmed_cause: cause.trim(), action_taken: action.trim(), outcome }),
-    onSuccess: () => {
-      toast({ title: "Outcome recorded", description: "Later briefs can learn from it." });
+      authenticatedRequest("POST", `/api/incidents/${incidentId}/outcome`, {
+        confirmed_cause: cause.trim(), action_taken: action.trim(), outcome, ...(draft ? { draft_id: draft.id } : {}),
+      }),
+    onSuccess: (r: { draft?: { edit_class: string } }) => {
+      toast({
+        title: "Outcome recorded",
+        description: `Later briefs can learn from it.${r.draft ? ` Draft ${r.draft.edit_class === "unchanged" ? "approved as written" : `approved with ${r.draft.edit_class} edits`}.` : ""}`,
+      });
+      setDraft(null);
       setEditing(false);
       queryClient.invalidateQueries({ queryKey: ["/api/incidents", incidentId] });
     },
@@ -557,9 +576,14 @@ export function OutcomeSection({ incidentId, recorded }: {
       <section className="text-sm">
         <div className="mb-1 flex items-center justify-between">
           <h3 className="text-sm font-semibold">Confirmed outcome</h3>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
-            Edit
-          </Button>
+          <div className="flex gap-1">
+            <Button size="sm" variant="ghost" disabled={makeDraft.isPending} onClick={() => makeDraft.mutate()}>
+              <FileText className="mr-1 h-3.5 w-3.5" /> Redraft
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+              Edit
+            </Button>
+          </div>
         </div>
         <p>
           <strong>Cause:</strong> {recorded.confirmed_cause}
@@ -588,8 +612,14 @@ export function OutcomeSection({ incidentId, recorded }: {
 
   return (
     <section className="space-y-2 text-sm">
-      <h3 className="text-sm font-semibold">Confirmed outcome</h3>
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Confirmed outcome</h3>
+        <Button size="sm" variant="outline" disabled={makeDraft.isPending} onClick={() => makeDraft.mutate()}>
+          <FileText className="mr-1 h-3.5 w-3.5" /> {makeDraft.isPending ? "Drafting…" : draft ? "Draft again" : "Draft from the record"}
+        </Button>
+      </div>
       <p className="text-xs text-muted-foreground">What it really was and what fixed it. Later briefs cite these, and the dry-run report uses them.</p>
+      {draft && <CloseoutDraftNote draft={draft} />}
       <div className="space-y-1">
         <Label htmlFor={`cause-${incidentId}`}>Confirmed cause</Label>
         <Input id={`cause-${incidentId}`} value={cause} maxLength={300} onChange={(e) => { setCause(e.target.value); setError(null); }} placeholder="e.g. receipt paper ran out" />
@@ -625,6 +655,54 @@ export function OutcomeSection({ incidentId, recorded }: {
         )}
       </div>
     </section>
+  );
+}
+
+interface CloseoutDraftRun {
+  id: number;
+  source: "rules" | "claude";
+  model: string | null;
+  error: string | null;
+  draft: {
+    confirmed_cause: { text: string; evidence: string[] };
+    action_taken: { text: string; evidence: string[] };
+    outcome: string | null;
+    open_questions: string[];
+  };
+  evidence: Array<{ id: string; kind: string; text: string }>;
+  dropped: string[];
+}
+
+function CloseoutDraftNote({ draft }: { draft: CloseoutDraftRun }) {
+  const cited = new Set([...draft.draft.confirmed_cause.evidence, ...draft.draft.action_taken.evidence]);
+  return (
+    <div className="space-y-1 rounded-md border border-dashed p-2 text-xs">
+      <p>
+        <Badge variant="secondary" className="mr-1">draft</Badge>
+        Filled in {draft.source === "claude" ? `by Claude (${draft.model ?? "AI"})` : "by rules"} from this incident's record. Check and edit it, then save: saving
+        approves it.
+        {draft.error ? <span className="text-muted-foreground"> The AI draft failed ({draft.error}); these are the rules' suggestions.</span> : null}
+      </p>
+      {draft.draft.open_questions.length > 0 && (
+        <ul className="list-disc pl-4 text-muted-foreground">
+          {draft.draft.open_questions.map((q) => (
+            <li key={q}>{q}</li>
+          ))}
+        </ul>
+      )}
+      <Collapsible>
+        <CollapsibleTrigger className="flex items-center gap-1 text-primary">
+          <ChevronDown className="h-3 w-3" /> Evidence ({draft.evidence.length})
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-1 pt-1">
+          {draft.evidence.map((e) => (
+            <p key={e.id} className={cited.has(e.id) ? "" : "text-muted-foreground"}>
+              <strong>{e.id}</strong> [{e.kind}] {e.text}
+            </p>
+          ))}
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
   );
 }
 

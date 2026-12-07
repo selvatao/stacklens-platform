@@ -7,8 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { BookOpen, FileUp, Search, Ticket } from "lucide-react";
+import { BookOpen, ClipboardCheck, FileUp, Search, Ticket } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import AdaptiveLayout from "@/components/adaptive-layout";
 import { useToast } from "@/hooks/use-toast";
 import { authenticatedRequest, authManager } from "@/lib/auth";
@@ -66,6 +68,7 @@ interface Hit extends Passage {
   version: number;
   matched_codes: string[];
   score: number;
+  semantic?: number | null;
 }
 
 const when = (s: string) => new Date(s).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -476,12 +479,295 @@ function SearchCard() {
                   {c}
                 </Badge>
               ))}
-              <span className="ml-auto text-xs text-muted-foreground">score {h.score.toFixed(1)}</span>
+              <span className="ml-auto text-xs text-muted-foreground">
+                score {h.score.toFixed(1)}
+                {h.semantic != null ? ` · meaning ${h.semantic.toFixed(2)}` : ""}
+              </span>
             </div>
             <PassageText text={h.text} />
           </div>
         ))}
       </CardContent>
+    </Card>
+  );
+}
+
+// ---------- runbook drafts (phase 6c) ----------
+
+interface RunbookBody {
+  title: string;
+  summary: string;
+  confirm: string[];
+  next_check: string;
+  who_acts: string;
+  steps: string[];
+  escalate_when: string[];
+}
+
+interface RunbookDraftRow {
+  id: number;
+  incident_type: string;
+  base_version: number | null;
+  status: string;
+  source: string;
+  model: string | null;
+  created_at: string;
+  created_by: string | null;
+  decided_by: string | null;
+  approved_version: number | null;
+  edit_class: string | null;
+  warning_count: number;
+}
+
+interface RunbookDraftFull extends RunbookDraftRow {
+  draft: RunbookBody & { changes: Array<{ text: string; evidence: string[] }>; step_evidence: string[][] };
+  base: RunbookBody | null;
+  current_version: number | null;
+  evidence: Array<{ id: string; kind: string; ref?: string; text: string }>;
+  dropped: string[];
+  warnings: string[];
+  error: string | null;
+  reject_reason: string | null;
+}
+
+interface DraftStats {
+  closeout: { approved: number; unchanged: number; small_edits: number; large_edits: number; small_or_no_edits_rate: number | null };
+  runbook: { approved: number; rejected: number; unchanged: number; small_edits: number; large_edits: number; small_or_no_edits_rate: number | null };
+}
+
+const WHO_LABEL: Record<string, string> = { stacklens: "StackLens (playbook)", operator: "Operator", store_staff: "Store staff", technician: "Technician" };
+const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+const rate = (r: number | null) => (r == null ? "—" : `${Math.round(r * 100)}%`);
+
+function RunbookReviewDialog({ id, isAdmin, onClose }: { id: number | null; isAdmin: boolean; onClose: () => void }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { data: d, isLoading } = useQuery<RunbookDraftFull>({
+    queryKey: ["/api/knowledge/runbook-drafts", id],
+    queryFn: () => authenticatedRequest("GET", `/api/knowledge/runbook-drafts/${id}`),
+    enabled: id != null,
+  });
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [reason, setReason] = useState("");
+  const f = form ?? (d ? {
+    title: d.draft.title, summary: d.draft.summary, confirm: d.draft.confirm.join("\n"), next_check: d.draft.next_check,
+    who_acts: d.draft.who_acts, steps: d.draft.steps.join("\n"), escalate_when: d.draft.escalate_when.join("\n"),
+  } : null);
+  const set = (k: string, v: string) => setForm({ ...(f as Record<string, string>), [k]: v });
+  const done = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/knowledge/runbook-drafts"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/knowledge/draft-stats"] });
+    setForm(null);
+    setReason("");
+    onClose();
+  };
+  const approve = useMutation({
+    mutationFn: () => authenticatedRequest("POST", `/api/knowledge/runbook-drafts/${id}/approve`, {
+      title: f!.title, summary: f!.summary, confirm: lines(f!.confirm), next_check: f!.next_check, who_acts: f!.who_acts,
+      steps: lines(f!.steps), escalate_when: lines(f!.escalate_when),
+    }),
+    onSuccess: (r: { incident_type: string; version: number; edit_class: string }) => {
+      toast({ title: `Approved: ${r.incident_type} runbook version ${r.version}`, description: `Briefs and the investigator use it from now on (${r.edit_class === "unchanged" ? "approved as drafted" : `${r.edit_class} edits`}).` });
+      done();
+    },
+    onError: (e: Error) => toast({ title: "Not approved", description: e.message, variant: "destructive" }),
+  });
+  const reject = useMutation({
+    mutationFn: () => authenticatedRequest("POST", `/api/knowledge/runbook-drafts/${id}/reject`, { reason }),
+    onSuccess: () => {
+      toast({ title: "Draft rejected", description: "The current runbook stays as it is." });
+      done();
+    },
+    onError: (e: Error) => toast({ title: "Not rejected", description: e.message, variant: "destructive" }),
+  });
+  const editable = isAdmin && d?.status === "draft";
+  const field = (k: string, label: string, multi = false, hint?: string) => (
+    <div className="space-y-1">
+      <Label htmlFor={`rb-${k}`}>{label}</Label>
+      {multi ? (
+        <Textarea id={`rb-${k}`} rows={Math.min(10, Math.max(3, lines(f?.[k] ?? "").length + 1))} value={f?.[k] ?? ""} disabled={!editable} onChange={(e) => set(k, e.target.value)} />
+      ) : (
+        <Input id={`rb-${k}`} value={f?.[k] ?? ""} disabled={!editable} onChange={(e) => set(k, e.target.value)} />
+      )}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+  return (
+    <Dialog open={id != null} onOpenChange={(o) => { if (!o) { setForm(null); onClose(); } }}>
+      <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Runbook draft #{id}{d ? ` · ${d.incident_type}` : ""}</DialogTitle>
+          <DialogDescription>
+            {d
+              ? `Proposed next version of the ${d.incident_type} runbook (current version ${d.base_version ?? "none"}), written ${d.source === "claude" ? `by Claude (${d.model})` : "by rules"}. Status: ${d.status}${d.approved_version ? `, approved as version ${d.approved_version}` : ""}.`
+              : "Loading…"}
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading || !d || !f ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <div className="space-y-4 text-sm">
+            {d.error && <p className="text-muted-foreground">The AI draft failed ({d.error}); this is the rules draft.</p>}
+            {d.current_version !== d.base_version && d.status === "draft" && (
+              <p className="text-destructive">The runbook changed since this draft was made (now version {d.current_version}). Draft again to approve.</p>
+            )}
+            {d.warnings.length > 0 && (
+              <div className="rounded-md border border-destructive/50 p-2">
+                <p className="font-medium text-destructive">Check before approving</p>
+                <ul className="list-disc pl-5">{d.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+              </div>
+            )}
+            <div>
+              <p className="font-medium">What changed</p>
+              {d.draft.changes.length ? (
+                <ul className="list-disc pl-5">
+                  {d.draft.changes.map((c, i) => (
+                    <li key={i}>
+                      {c.text} <span className="text-xs text-muted-foreground">({c.evidence.join(", ")})</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-muted-foreground">No changes proposed: the evidence adds nothing to the current version.</p>
+              )}
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              {field("title", "Title")}
+              <div className="space-y-1">
+                <Label htmlFor="rb-who">Who acts</Label>
+                <select id="rb-who" className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={f.who_acts} disabled={!editable}
+                  onChange={(e) => set("who_acts", e.target.value)}>
+                  {Object.entries(WHO_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
+            </div>
+            {field("summary", "Summary", true)}
+            {field("confirm", "How to confirm it", true, "One per line.")}
+            {field("next_check", "Safe next check")}
+            {field("steps", "Steps", true, "One per line.")}
+            {field("escalate_when", "Escalate when", true, "One per line.")}
+            <Collapsible>
+              <CollapsibleTrigger className="text-sm text-primary">Evidence ({d.evidence.length}) and the current version</CollapsibleTrigger>
+              <CollapsibleContent className="space-y-1 pt-2 text-xs">
+                {d.evidence.map((e) => (
+                  <p key={e.id}>
+                    <strong>{e.id}</strong> [{e.kind}] {e.text}
+                  </p>
+                ))}
+                {d.dropped.length > 0 && <p className="text-muted-foreground">Dropped for citing nothing: {d.dropped.join("; ")}</p>}
+              </CollapsibleContent>
+            </Collapsible>
+            {editable && (
+              <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
+                <Button disabled={approve.isPending || d.current_version !== d.base_version} onClick={() => approve.mutate()}>
+                  Approve as version {(d.base_version ?? 0) + 1}
+                </Button>
+                <Input className="sm:ml-auto sm:w-64" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional)" aria-label="Reason for rejecting" />
+                <Button variant="outline" disabled={reject.isPending} onClick={() => reject.mutate()}>
+                  Reject
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RunbookDraftsCard({ isAdmin }: { isAdmin: boolean }) {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [type, setType] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  const { data } = useQuery<{ drafts: RunbookDraftRow[]; incident_types: string[]; ai: { enabled: boolean; model: string } }>({
+    queryKey: ["/api/knowledge/runbook-drafts"],
+    queryFn: () => authenticatedRequest("GET", "/api/knowledge/runbook-drafts"),
+  });
+  const { data: stats } = useQuery<DraftStats>({
+    queryKey: ["/api/knowledge/draft-stats"],
+    queryFn: () => authenticatedRequest("GET", "/api/knowledge/draft-stats"),
+  });
+  const make = useMutation({
+    mutationFn: (): Promise<{ id: number }> => authenticatedRequest("POST", "/api/knowledge/runbook-drafts", { incident_type: type }),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/knowledge/runbook-drafts"] });
+      setOpen(r.id);
+    },
+    onError: (e: Error) => toast({ title: "No draft", description: e.message, variant: "destructive" }),
+  });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <ClipboardCheck className="h-5 w-5" /> Runbook drafts
+        </CardTitle>
+        <CardDescription>
+          A proposed next version of a runbook, from the current version, the manuals, past tickets with a confirmed fix and StackLens's resolved
+          incidents. {data?.ai.enabled ? `Written by Claude (${data.ai.model}).` : "Written by rules."} Nothing is used until an admin edits and approves it,
+          which adds a new runbook version.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {stats && (
+          <p className="text-sm text-muted-foreground">
+            Approved with small or no edits: runbook drafts {rate(stats.runbook.small_or_no_edits_rate)} of {stats.runbook.approved}
+            {stats.runbook.rejected ? ` (${stats.runbook.rejected} rejected)` : ""}; close-out drafts {rate(stats.closeout.small_or_no_edits_rate)} of{" "}
+            {stats.closeout.approved}.
+          </p>
+        )}
+        {isAdmin && (
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <select className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:w-64" value={type} onChange={(e) => setType(e.target.value)}
+              aria-label="Incident type">
+              <option value="">Choose an incident type</option>
+              {(data?.incident_types ?? []).map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <Button disabled={!type || make.isPending} onClick={() => make.mutate()}>
+              {make.isPending ? "Drafting…" : "Draft the next version"}
+            </Button>
+          </div>
+        )}
+        {(data?.drafts ?? []).length === 0 ? (
+          <p className="text-sm text-muted-foreground">No drafts yet.</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>#</TableHead>
+                <TableHead>Incident type</TableHead>
+                <TableHead>From version</TableHead>
+                <TableHead>Written by</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Created</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(data?.drafts ?? []).map((d) => (
+                <TableRow key={d.id}>
+                  <TableCell>
+                    <button type="button" className="text-primary underline-offset-2 hover:underline" onClick={() => setOpen(d.id)}>
+                      {d.id}
+                    </button>
+                  </TableCell>
+                  <TableCell>{d.incident_type}</TableCell>
+                  <TableCell>{d.base_version ?? "—"}</TableCell>
+                  <TableCell>{d.source === "claude" ? "Claude" : "Rules"}</TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <Badge variant={d.status === "draft" ? "default" : "secondary"}>
+                      {d.status === "approved" ? `approved as v${d.approved_version}` : d.status}
+                    </Badge>
+                    {d.edit_class ? <span className="ml-1 text-xs text-muted-foreground">{d.edit_class} edits</span> : null}
+                    {d.status === "draft" && d.warning_count > 0 ? <span className="ml-1 text-xs text-destructive">{d.warning_count} to check</span> : null}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">{when(d.created_at)}{d.created_by ? <span className="text-muted-foreground"> · {d.created_by}</span> : null}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
+      <RunbookReviewDialog id={open} isAdmin={isAdmin} onClose={() => setOpen(null)} />
     </Card>
   );
 }
@@ -509,6 +795,7 @@ export default function KnowledgePage() {
         {isAdmin && <TicketImportCard />}
         <SourcesCard isAdmin={isAdmin} />
         <SearchCard />
+        <RunbookDraftsCard isAdmin={isAdmin} />
       </div>
     </AdaptiveLayout>
   );

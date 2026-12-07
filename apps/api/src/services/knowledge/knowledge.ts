@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
 import { pool } from "../../database/db.js";
+import { cosine, embedTexts, embeddingState } from "./embeddings.js";
 import { chunkManual, deviceModelsIn, errorCodesIn } from "./chunker.js";
 
 /**
@@ -200,6 +201,10 @@ export interface SearchHit {
   error_codes: string[];
   matched_codes: string[];
   score: number;
+  /** Phase 6d: cosine similarity to the query, when embeddings are on. */
+  semantic?: number | null;
+  /** Phase 6d: the merged rank score the hits are ordered by, when embeddings are on. */
+  rank?: number | null;
   /** Tickets only. */
   outcome?: string | null;
   confirmed_fix?: boolean | null;
@@ -215,6 +220,8 @@ export interface SearchOptions {
   kinds?: KnowledgeKind[];
   /** Tickets: only those resolved as fixed with a recorded cause or fix. */
   confirmedOnly?: boolean;
+  /** Merge in meaning-based ranking when embeddings are on (phase 6d). Default true. */
+  hybrid?: boolean;
 }
 
 /**
@@ -230,6 +237,69 @@ export async function searchKnowledge(query: string, opts: SearchOptions = {}): 
   const limit = Math.min(Math.max(Math.round(opts.limit ?? 5), 1), 20);
   const kinds = opts.kinds?.length ? opts.kinds.filter((k) => k === "manual" || k === "tickets") : ["manual"];
   if (!q.trim() && !codes.length) return [];
+  const emb = embeddingState();
+  if (!emb.enabled || opts.hybrid === false || !q.trim()) return bm25Search(q, codes, model, limit, kinds, !!opts.confirmedOnly);
+  return hybridSearch(q, codes, model, limit, kinds, !!opts.confirmedOnly, emb.model!);
+}
+
+const HIT_COLUMNS = `k.id, s.kind, k.section_num, k.heading, k.section_path, k.text, k.error_codes, s.doc_ref, s.title, s.version, s.version_label,
+            tr.outcome, tr.confirmed_fix, tr.resolved_at,
+            ARRAY(SELECT unnest(k.error_codes) INTERSECT SELECT unnest($2::text[])) AS matched_codes`;
+
+const toHit = (h: any): SearchHit => ({ ...h, score: Math.round(Number(h.score ?? 0) * 1000) / 1000, ref: refFor(h.doc_ref, h.section_num, h.heading, h.kind) });
+
+// Reciprocal rank fusion: each ranking adds 1 / (60 + rank). A passage naming one of the query's error
+// codes gets 0.05 per code on top, more than a first place in one ranking, so exact codes still lead.
+const RRF_K = 60;
+const CODE_BOOST = 0.05;
+const POOL = 30;
+
+/**
+ * Full-text and meaning-based rankings merged (phase 6d). The meaning-based side compares the query's
+ * embedding with every embedded passage that passes the same filters. If embedding the query fails,
+ * the full-text results stand on their own.
+ */
+async function hybridSearch(q: string, codes: string[], model: string | null, limit: number, kinds: string[], confirmedOnly: boolean, embModel: string): Promise<SearchHit[]> {
+  const bm = await bm25Search(q, codes, model, POOL, kinds, confirmedOnly);
+  let qv: number[];
+  try {
+    [qv] = await embedTexts([q], "query");
+  } catch (err) {
+    console.warn(`⚠️ [Knowledge] Query embedding failed, full-text only: ${(err as Error).message}`);
+    return bm.slice(0, limit);
+  }
+  const r = await pool.query(
+    `SELECT c.id, c.embedding FROM knowledge_chunks c JOIN knowledge_sources s ON s.id = c.source_id
+      WHERE s.active AND s.kind = ANY($1::text[]) AND c.embedding IS NOT NULL AND c.embedding_model = $2
+        AND (NOT $3::boolean OR EXISTS (SELECT 1 FROM ticket_records tr WHERE tr.chunk_id = c.id AND tr.confirmed_fix))
+        AND ($4::text IS NULL OR $4 = ANY(c.device_models) OR $4 = ANY(s.device_models)
+             OR (cardinality(c.device_models) = 0 AND cardinality(s.device_models) = 0))`,
+    [kinds, embModel, confirmedOnly, model],
+  );
+  const sem = r.rows.map((c) => ({ id: c.id as number, sim: cosine(qv, (c.embedding as number[]).map(Number)) }))
+    .sort((a, b) => b.sim - a.sim).slice(0, POOL);
+  const simById = new Map(sem.map((x) => [x.id, x.sim]));
+  const rank = new Map<number, number>();
+  bm.forEach((h, i) => rank.set(h.id, (rank.get(h.id) ?? 0) + 1 / (RRF_K + i + 1)));
+  sem.forEach((x, i) => rank.set(x.id, (rank.get(x.id) ?? 0) + 1 / (RRF_K + i + 1)));
+  const missing = sem.map((x) => x.id).filter((id) => !bm.some((h) => h.id === id));
+  const extra = missing.length
+    ? (await pool.query(
+      `SELECT ${HIT_COLUMNS}, 0 AS score FROM knowledge_chunks k JOIN knowledge_sources s ON s.id = k.source_id
+         LEFT JOIN ticket_records tr ON tr.chunk_id = k.id WHERE k.id = ANY($1::int[])`,
+      [missing, codes],
+    )).rows.map(toHit)
+    : [];
+  return [...bm, ...extra]
+    .map((h) => {
+      const sim = simById.get(h.id);
+      return { ...h, semantic: sim == null ? null : Math.round(sim * 1000) / 1000, rank: Math.round(((rank.get(h.id) ?? 0) + CODE_BOOST * h.matched_codes.length) * 10000) / 10000 };
+    })
+    .sort((a, b) => (b.rank ?? 0) - (a.rank ?? 0) || b.score - a.score || a.id - b.id)
+    .slice(0, limit);
+}
+
+async function bm25Search(q: string, codes: string[], model: string | null, limit: number, kinds: string[], confirmedOnly: boolean): Promise<SearchHit[]> {
   const r = await pool.query(
     `WITH ql AS (SELECT DISTINCT lexeme FROM unnest(to_tsvector('english', $1::text))),
      tsq AS (SELECT to_tsquery('simple', string_agg(quote_literal(lexeme), ' | ')) AS q FROM ql),
@@ -264,9 +334,9 @@ export async function searchKnowledge(query: string, opts: SearchOptions = {}): 
        LEFT JOIN ticket_records tr ON tr.chunk_id = k.id
       ORDER BY score DESC, k.id
       LIMIT $4`,
-    [q, codes, model, limit, kinds, !!opts.confirmedOnly],
+    [q, codes, model, limit, kinds, confirmedOnly],
   );
-  return r.rows.map((h) => ({ ...h, score: Math.round(Number(h.score) * 1000) / 1000, ref: refFor(h.doc_ref, h.section_num, h.heading, h.kind) }));
+  return r.rows.map(toHit);
 }
 
 // ---------- incidents ----------

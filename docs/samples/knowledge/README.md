@@ -15,6 +15,7 @@ matching incidents.
 | `tp7-payment-terminal-guide.md` | Payment terminal guide: screen messages, re-pairing, firmware notes, card reader | A second source; links between documents (the manual refers to `TP-7 guide §3.2`) |
 | `service-tickets.csv` | 30 tickets as a Jira-style CSV export (`SR-1001` to `SR-1030`) | Column mapping, redaction, structured summaries, confirmed-fix detection |
 | `eval-cases.json` | 14 incidents with the sources a good answer should cite, the expected cause and next step, and what it must not say | Retrieval (right passage in the top 5) and answer quality |
+| `eval-reworded.json` | 16 questions in store staff's own words, without error codes, with the manual sections that answer them | Whether meaning-based search (phase 6d) finds what full-text search misses |
 
 ## What the tickets include on purpose
 

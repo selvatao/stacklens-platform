@@ -1095,10 +1095,58 @@ export const knowledgeChunks = pgTable("knowledge_chunks", {
     errorCodes: text("error_codes").array().notNull().default(sql`'{}'::text[]`),
     deviceModels: text("device_models").array().notNull().default(sql`'{}'::text[]`),
     words: integer("words").notNull(),
+    embedding: real("embedding").array(),
+    embeddingModel: text("embedding_model"),
 }, (t) => ({
     sourceSeqIdx: uniqueIndex("knowledge_chunks_source_id_seq_key").on(t.sourceId, t.seq),
     ftsIdx: index("knowledge_chunks_fts_idx").using("gin", sql`to_tsvector('english', ${t.searchText})`),
     codesIdx: index("knowledge_chunks_codes_idx").using("gin", t.errorCodes),
+}));
+
+// Phase 6c: close-out and runbook drafts, approved by a person (kiosk-schema.ts).
+export const closeoutDrafts = pgTable("closeout_drafts", {
+    id: serial("id").primaryKey(),
+    incidentId: integer("incident_id").notNull().references(() => incidents.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("draft"),
+    source: text("source").notNull(),
+    model: text("model"),
+    draft: jsonb("draft").notNull(),
+    evidence: jsonb("evidence").notNull().default(sql`'[]'::jsonb`),
+    dropped: jsonb("dropped").notNull().default(sql`'[]'::jsonb`),
+    error: text("error"),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedBy: integer("decided_by").references(() => users.id),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    similarity: doublePrecision("similarity"),
+    editClass: text("edit_class"),
+    edits: jsonb("edits"),
+}, (t) => ({
+    incidentIdx: index("closeout_drafts_incident_idx").on(t.incidentId, t.id),
+}));
+
+export const runbookDrafts = pgTable("runbook_drafts", {
+    id: serial("id").primaryKey(),
+    incidentType: text("incident_type").notNull(),
+    baseVersion: integer("base_version"),
+    status: text("status").notNull().default("draft"),
+    source: text("source").notNull(),
+    model: text("model"),
+    draft: jsonb("draft").notNull(),
+    evidence: jsonb("evidence").notNull().default(sql`'[]'::jsonb`),
+    dropped: jsonb("dropped").notNull().default(sql`'[]'::jsonb`),
+    warnings: jsonb("warnings").notNull().default(sql`'[]'::jsonb`),
+    error: text("error"),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedBy: integer("decided_by").references(() => users.id),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    approvedVersion: integer("approved_version"),
+    rejectReason: text("reject_reason"),
+    similarity: doublePrecision("similarity"),
+    editClass: text("edit_class"),
+}, (t) => ({
+    typeIdx: index("runbook_drafts_type_idx").on(t.incidentType, t.id),
 }));
 
 // Type exports
