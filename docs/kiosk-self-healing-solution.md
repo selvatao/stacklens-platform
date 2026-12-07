@@ -1,6 +1,6 @@
 # StackLens Kiosk Self-Healing — End-to-End Solution
 
-Version 1.4 (proposed) · 27 Nov 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.14), which holds the data model, rules and test cases.
+Version 1.5 (proposed) · 7 Dec 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.17), which holds the data model, rules and test cases.
 
 StackLens already receives POS events, watches server logs, analyses uploaded files, stores errors in PostgreSQL, shows dashboards, suggests causes with AI, and sends alerts to Slack, PagerDuty and Jira. This solution keeps all of that and adds four things:
 
@@ -10,6 +10,8 @@ StackLens already receives POS events, watches server logs, analyses uploaded fi
 4. **guarded, verified recovery**, with every step recorded.
 
 AI stays advisory. Explicit policy rules decide whether to alert, ask for approval, or act.
+
+Later phases add tools for the people who fix what recovery can't: remote diagnostics and remote desktop, an AI incident brief, a read-only AI investigator, and a knowledge base of equipment manuals and past service tickets (§7).
 
 **Payment integration in the POC (decision D8):** the POC uses a **mock payment service** in place of the customer's payment terminal or backend, behind the same interface a real integration will use. The POC proves the recovery design and its safeguards; the customer's real payment integration must pass the same checks before recovery runs on real customer kiosks.
 
@@ -277,7 +279,34 @@ sequenceDiagram
 
 ---
 
-## 7. Decisions to confirm
+## 7. Support tools and AI
+
+These help people resolve incidents that recovery can't fix. None of them changes anything on a kiosk without the same guards as §4, and every AI part is off until switched on (`.env.example`).
+
+| Feature | What it does | Plan |
+|---|---|---|
+| Support view and diagnostics | One view per incident: last live contact, app and screen state, printer, network, versions and the error timeline. **Refresh diagnostics** sends a signed, read-only `collect_diagnostics` command; card and personal data are removed on the kiosk | Phase 4 |
+| Remote desktop (Windows kiosks) | A technician with an authenticator code opens a time-limited session to one kiosk, tied to an incident. The payment lock is held with payments idle, the tunnel is outbound from the agent through a StackLens relay, and the session is audited (D10) | Phase 4d |
+| AI incident brief | The likely cause, other causes, missing evidence and the next safe check, built by rules from the evidence. Claude can rewrite it; claims that don't cite evidence are dropped | Phase 4 |
+| AI investigator | Claude investigates with read-only tools (incident, timeline, diagnostics, similar incidents, manuals, tickets), tests its explanations and writes up findings with the L1 fix or the L2 case. Every step is recorded; limits on tool calls, tokens and time; kill switch for admins (D11, D12) | Phase 5a |
+| Knowledge | Manuals (Markdown, text, Word, PDF) and resolved tickets (CSV or a Jira search) are split into passages, redacted, and searched by error code and wording; a source can be withdrawn at once. The brief and the investigator cite them, manual above approved runbook above ticket (D13) | Phase 6a, 6b |
+| Drafts approved by a person | Close-out drafts (cause, action, outcome from the timeline) and new runbook versions from manuals and tickets whose fix worked. Uncited items are dropped; nothing is used until a person approves it, and edits are measured | Phase 6c |
+| Hybrid search | Adds meaning-based search with embeddings, from a local model on StackLens's servers or Voyage AI, merged with full-text so exact error codes still lead | Phase 6d |
+
+```mermaid
+flowchart LR
+    INC["Incident"] --> BRIEF["Brief<br/>(rules, optional Claude)"]
+    INC --> INV["Investigator<br/>(Claude, read-only tools)"]
+    KB[("Knowledge<br/>manuals, tickets,<br/>approved runbooks")] --> BRIEF
+    KB --> INV
+    BRIEF --> TECH["Technician"]
+    INV --> TECH
+    TECH -- "approves close-out<br/>and runbook drafts" --> KB
+```
+
+---
+
+## 8. Decisions to confirm
 
 | # | Decision | Proposal |
 |---|---|---|
@@ -289,5 +318,10 @@ sequenceDiagram
 | D6 | Maintenance lock | In the POC: the mock's owner-tagged lock. In production: payment terminal stops accepting transactions (or backend rejects them), plus a "temporarily unavailable" screen; owner-tagged, journalled, confirmed by read-back, reconciled on agent start; outside the normal path, released only by an operator after a fresh validation. Without one, recovery stays disabled |
 | D7 | Notification guarantee | Outbox; PagerDuty as the primary page (deduplicates); Jira search-before-create; Slack at-least-once with marked retries; in-app exactly once |
 | D8 | Payment integration for the POC | **Decided:** mock payment service for the whole POC; the customer's real integration must pass the same checks before recovery runs on real kiosks |
+| D9 | Agent privileges | POC: the agent runs as LocalSystem or root. Production: a low-rights account allowed to restart only the POS app |
+| D10 | Hands-on remote access | StackLens brokers remote desktop itself (phase 4d): MFA, one kiosk, payment lock, outbound tunnel, time limit, audit. No shell |
+| D11 | How far the AI investigator goes | In steps: 5a read-only; 5b proposes allow-listed actions for approval; 5c acts on one L1 type at a time. Each step needs a measured gate |
+| D12 | Where the investigator runs | Inside StackLens on the Messages API, so its tools, audit and transcripts stay in StackLens |
+| D13 | How the AI uses manuals and tickets | Retrieval with citations, not training; nothing is fine-tuned on customer data |
 
 Open questions (kiosk OS, kiosk app, payment terminal and its lock, access to the customer's terminal or payment sandbox, printers and job reporting, approvers, cloud or on-prem, POS demo source) are listed in the plan, §9.

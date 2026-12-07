@@ -1,6 +1,6 @@
 # Kiosk Self-Healing POC — Implementation Plan
 
-Draft v0.16 · 3 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healing", and the immediate actions in BRD section 20 (reuse assessment, architecture, data model, agent technology, build order). The end-to-end flow with diagrams is in [kiosk-self-healing-solution.md](kiosk-self-healing-solution.md).
+Draft v0.17 · 7 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healing", and the immediate actions in BRD section 20 (reuse assessment, architecture, data model, agent technology, build order). The end-to-end flow with diagrams is in [kiosk-self-healing-solution.md](kiosk-self-healing-solution.md).
 
 **What changed in v0.2:** this version takes in an external review of the POC (see §11). It adds a payment-in-progress guard, a re-check on the kiosk just before any action, durable and repeat-safe event intake, handling for store-wide outages, an alert-only first stage, and a rule that predictions are measured before they're allowed to trigger anything. Proposed decisions are listed in §9 (D1–D5).
 
@@ -19,6 +19,8 @@ Draft v0.16 · 3 Dec 2026 · Covers BRD section 16, "POC 1 – Kiosk Self-Healin
 - The lock is journalled before it's requested, so it survives an agent crash or a lost response, and is reconciled on startup. A kiosk returns to service only after a fresh validation.
 - Notifications go through an outbox with a stated delivery guarantee per channel, tested across both restart points.
 - The Stage B enable gate must be proven on the **customer's actual payment terminal or backend**, not only on the simulator.
+
+**What changed in v0.17:** phase 6 (knowledge) is built, steps 6a to 6d (status under §6 phase 6): equipment manuals and past service tickets are imported, redacted and searched, and the brief and the investigator cite them; Claude drafts close-outs and runbook versions that a person approves; and hybrid search with embeddings, measured with a real local model on the sample set. Embeddings are stored in Postgres arrays and compared in the API rather than with pgvector. All the AI parts are off by default.
 
 **What changed in v0.16:** a new requirement, remote desktop to Windows kiosks, changes decision D10. StackLens now brokers a hands-on session itself (phase 4d, §6): a named technician with an authenticator code; one kiosk, tied to an incident; the payment lock with payments confirmed idle; an outbound tunnel from the agent through a StackLens relay to the technician's browser; a time limit; and a full audit. Tests T33–T36 and question Q14.
 
@@ -697,7 +699,7 @@ Findings that don't cite a tool result are dropped, as in the brief. The inciden
 
 **Why.** Today the brief and the investigator know only the 10 short POC runbooks and StackLens's own resolved incidents. StackLens has no incident history yet, so `similar_incidents` returns nothing, and the runbooks say what to do but not how to do it on a particular device (how to re-pair a TP-7 terminal, how to clean an RP-80 paper sensor). The manuals and the ticket history already hold those answers.
 
-**Status (7 Dec 2026): steps 6a to 6d are built and tested with the sample manuals and tickets, a fake Claude, a fake Jira and a fake embedder. None has been used with a real manual, a real ticket export, a real Jira, the real Claude model or a real embedding model yet.** What exists for 6a:
+**Status (7 Dec 2026): steps 6a to 6d are built and tested with the sample manuals and tickets, a fake Claude, a fake Jira and a fake embedder. 6d has been measured with a real local embedding model (below); none has been used with a real manual, a real ticket export, a real Jira or the real Claude model yet.** What exists for 6a:
 - **Server** (`apps/api/src/services/knowledge/`, `routes/knowledge-routes.ts`):
   - tables `knowledge_sources` and `knowledge_chunks`;
   - import of Markdown, text, PDF and Word manuals, split by headings (Markdown headings, or numbered heading lines in plain text). Passages keep their section number, heading path and tables, and are tagged with the error codes and device models they name;
@@ -740,7 +742,17 @@ What exists for 6d (meaning-based search):
 - **Embeddings** (`services/knowledge/embeddings.ts`), off unless `STACKLENS_EMBEDDINGS` names a provider: `local` (the sentence-transformers `/embed` service in `services/python`, passages stay on our servers) or `voyage` (Voyage AI with `VOYAGE_API_KEY`; Q15 must allow it). Stored as `REAL[]` on `knowledge_chunks` with the model's name and compared in the API, because pgvector isn't installed and a few thousand passages don't need it. Passages are embedded after each import and when a source is switched on; `POST /api/knowledge/embeddings/backfill` embeds the rest.
 - **Hybrid search:** the full-text and meaning-based rankings (30 each, same filters) are merged by reciprocal rank fusion, with a bonus per matched error code larger than a first place, so exact codes still lead. Hits carry a meaning score. `hybrid=0` searches full-text only. If embedding the query fails, the full-text results stand. The brief keeps its own thresholds on the full-text score, so a passage found only by meaning isn't cited as evidence without a matching code or strong wording.
 - **Tests** (`phase6cd_test.py` section D, with a fake embedder that knows some synonyms): backfill, meaning scores, `hybrid=0`, error-code cases not lowered (14/14 both ways), reworded questions 7/16 full-text to 10/16 hybrid with the fake embedder (this proves the merging, not a model's quality), the embedder failing, embedding after import, coverage, and the brief with embeddings on.
-- **Not done:** a real embedding model. The local model isn't installed here (it needs PyTorch and a model download), and Voyage needs Q15. Run the reworded evaluation with the real model before switching it on: 6d's "done when" is that retrieval improves without lowering the error-code cases.
+- **Measured with a real model (7 Dec 2026):** the repository's own embedding service (`services/python/src/services/embeddings_service.py`, `all-MiniLM-L6-v2`, 384 dimensions, on CPU) on the 69 sample passages:
+
+  | Evaluation | Full-text: top 5 / first | Hybrid: top 5 / first |
+  |---|---|---|
+  | 16 reworded questions | 9 / 2 | **13 / 5** |
+  | 14 error-code cases, manuals | 14 / 13 | 14 / 13 |
+  | 14 error-code cases, past tickets | 14 / 13 | 14 / **14** |
+
+  Embedding all 69 passages took under a second; a hybrid query took about 50 ms. Still missed: R01 ("spins and gives up" for a payment timeout), R09 (all kiosks offline at once) and R11 (restarting during a payment). 6d's "done when" is met on the sample set: retrieval improves without lowering the error-code cases. The cases were written alongside the manuals, so confirm on real manuals and questions before relying on it.
+- **Running it:** install `torch`, `sentence-transformers`, `fastapi` and `uvicorn` in a Python 3.12 environment, start the service from `services/python` with `uvicorn src.services.embeddings_service:app --port 8006` (it downloads the model, about 90 MB, on first use), set `STACKLENS_EMBEDDINGS=local`, and run `POST /api/knowledge/embeddings/backfill` once. Voyage AI is the alternative, once Q15 allows it.
+- **Not done:** a real manual and real staff questions; a larger model (for example a multilingual one) if the stores' questions aren't in English.
 
 All phase 6 suites pass together: 6a 51/51, 6b 56/56, 6c and 6d 56/56, and phase 4 54/54.
 
@@ -764,7 +776,7 @@ The AI still decides nothing on a kiosk: recovery stays with the playbooks and t
 
 **Data model.**
 - `knowledge_sources`: kind (`manual`, `ticket_import`, `runbook`), title, device models covered, document version or export date, trust level (manual > approved runbook > ticket), approved by, active flag. Withdrawing a source removes its passages from search at once.
-- `knowledge_chunks`: source, section path and heading (`§3.2 Re-pairing the terminal`), page if known, text, device models, error codes found in the text, incident types, a full-text vector, and later an embedding.
+- `knowledge_chunks`: source, section path and heading (`§3.2 Re-pairing the terminal`), page if known, text, device models, error codes found in the text, incident types, a full-text vector, and an embedding with its model's name once embeddings are on (6d).
 - `ticket_records`: one row per imported ticket. It holds the redacted original and Claude's structured summary:
   - symptom, error codes, device and app version;
   - confirmed cause and fix;
@@ -781,7 +793,7 @@ The AI still decides nothing on a kiosk: recovery stays with the playbooks and t
 
 **Search.**
 - **Full-text** (Postgres `tsvector`, already available) for exact error codes and model numbers. This is enough for step 1.
-- **Meaning-based** search with pgvector embeddings, added when the evaluation shows full-text missing reworded questions. Anthropic has no embeddings API, so the embeddings come from Voyage AI or from the local sentence-transformers model in `services/python`. Which one is decision D13's alternative and question Q15.
+- **Meaning-based** search with embeddings, added when the evaluation shows full-text missing reworded questions. Built in 6d without pgvector: vectors are stored as Postgres arrays and compared in the API, which is fast enough for a few thousand passages. Anthropic has no embeddings API, so the embeddings come from Voyage AI or from the local sentence-transformers model in `services/python`. Which one is decision D13's alternative and question Q15.
 - The two rankings are merged, and filtered by the incident's device models and type.
 
 **How Claude uses it.**

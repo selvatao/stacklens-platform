@@ -94,6 +94,8 @@ Values here override the server's monitoring profile.
   See **Recovery** below.
 - **Diagnostics:** `collect_diagnostics` is read-only and allowed unless this is `false`. See
   **Remote diagnostics** below.
+- **Remote desktop:** off unless `agent.json` has a `remote_desktop` section. See **Remote desktop**
+  below.
 
 ## Check the payment source
 
@@ -191,6 +193,23 @@ The agent runs a fixed set of checks and reports them as the command's result:
 
 The result is kept under 48 KB by dropping the oldest log lines. To refuse diagnostics on a kiosk,
 set `"diagnostics": false` in `agent.json`; the request is then reported as refused.
+
+## Remote desktop (phase 4d)
+
+A technician can open a remote desktop session to a kiosk only through StackLens (plan decision D10),
+and only if the kiosk opts in:
+
+```json
+"remote_desktop": { "target": "127.0.0.1:5900", "protocol": "vnc" }
+```
+
+`target` must be on loopback: a VNC server (or an RDP gateway, `"protocol": "rdp"`) that listens on the
+kiosk only. Without this section every `open_remote_session` command is refused. For a session, the
+agent takes the maintenance lock, confirms payments are idle and calls `begin`, as for a recovery. It
+then connects to the target and opens an outbound tunnel to StackLens's relay, and copies bytes both
+ways until either side closes or the time limit passes (at most 120 minutes; the server sets it with
+`STACKLENS_REMOTE_DESKTOP_MINUTES`). Nothing listens on the store network. Afterwards it checks the
+kiosk's health and releases the lock only if that passes.
 
 ## Keys, limits and restarts (phase 4 hardening)
 
