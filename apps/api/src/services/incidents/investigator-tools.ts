@@ -1,6 +1,7 @@
 import { pool } from "../../database/db.js";
 import { redactDeep } from "../redact.js";
 import { requestDiagnostics } from "../recovery/recovery-engine.js";
+import { hasActiveKnowledge, searchKnowledge } from "../knowledge/knowledge.js";
 
 /**
  * The AI investigator's tools (plan §6 phase 5a). Every tool is read-only: the one that reaches the
@@ -61,6 +62,14 @@ export const TOOL_DEFS = [
   { name: "similar_incidents", description: "Resolved incidents of the same type with their confirmed cause, action taken and outcome, nearest first (same kiosk, then store, then fleet).", input_schema: obj({}) },
   { name: "get_runbook", description: "The approved runbook for this incident type: how to confirm it, the safe next check, who acts, steps and when to escalate.", input_schema: obj({}) },
   { name: "recovery_history", description: "The kiosk's recent recovery decisions and results, its maintenance lock state, circuit breaker and maintenance window.", input_schema: obj({}) },
+  {
+    name: "search_manual",
+    description: "Search the approved equipment manuals (kiosk, payment terminal, printer, scanner) for how to check or fix something. Returns the best passages with their reference (for example SK20 §4.1). Name error codes (PAY_TIMEOUT) and symptoms in the query. A manual says how a fault is usually checked or fixed; it doesn't say what happened on this kiosk.",
+    input_schema: obj({
+      query: { type: "string", description: "Error codes, symptoms and parts, for example 'PAY_TIMEOUT terminal not paired after firmware update'" },
+      device_model: { type: "string", description: "A device model such as TP-7 or RP-80 to prefer, or empty for any" },
+    }),
+  },
   {
     name: "submit_findings",
     description: "Finish the investigation with your findings. Cite the step numbers of the tool results each claim rests on; claims without a valid citation are discarded.",
@@ -328,6 +337,23 @@ async function dispatch(name: string, input: any, ctx: ToolContext): Promise<unk
         [kioskId],
       );
       return { recent: r.rows, kiosk: k.rows[0] };
+    }
+    case "search_manual": {
+      const query = String(input.query ?? "").trim().slice(0, 300);
+      if (!query) throw new ToolError("Give a query: error codes, symptoms or the part.");
+      const hits = await searchKnowledge(query, { deviceModel: String(input.device_model ?? "").slice(0, 20) || null, limit: 4 });
+      if (!hits.length) {
+        return { query, passages: [], note: (await hasActiveKnowledge()) ? "No manual passage matches." : "No manual has been imported yet." };
+      }
+      return {
+        query,
+        passages: hits.map((h) => ({
+          ref: h.ref,
+          manual: `${h.title} (version ${h.version}${h.version_label ? `, ${h.version_label}` : ""})`,
+          section: h.section_path,
+          text: h.text.length > 1300 ? `${h.text.slice(0, 1300)}…` : h.text,
+        })),
+      };
     }
     default:
       throw new ToolError(`Unknown tool ${name}. Only the listed read-only tools exist.`);

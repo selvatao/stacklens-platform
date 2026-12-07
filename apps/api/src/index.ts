@@ -12,6 +12,7 @@ import incidentRoutes from "./routes/incident-routes.js";
 import remoteRoutes from "./routes/remote-routes.js";
 import { attachRemoteRelay } from "./services/remote/remote-sessions.js";
 import recoveryRoutes from "./routes/recovery-routes.js";
+import knowledgeRoutes from "./routes/knowledge-routes.js";
 import { startRuleEngine } from "./services/incidents/rule-engine.js";
 import { startNotificationSender } from "./services/incidents/notifier.js";
 import { startBriefWorker } from "./services/incidents/brief.js";
@@ -200,6 +201,7 @@ app.use((req: any, res: any, next: any) => {
     app.use("/api/incidents", incidentRoutes);
     app.use("/api/remote-sessions", remoteRoutes);
     app.use("/api/recovery", recoveryRoutes);
+    app.use("/api/knowledge", knowledgeRoutes);
     startKioskStatusJobs();
     startRuleEngine();
     startNotificationSender();

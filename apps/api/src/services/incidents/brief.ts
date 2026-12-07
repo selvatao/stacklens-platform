@@ -5,6 +5,7 @@ import { aiService } from "../ai-service.js";
 import { redactText } from "../redact.js";
 import { addTimeline } from "./incident-service.js";
 import { claudeBrief, claudeConfigured } from "./brief-claude.js";
+import { incidentQuery, searchKnowledge } from "../knowledge/knowledge.js";
 
 /**
  * The AI incident brief (plan §6 phase 4). It replaces the phase 2 RCA suggestion.
@@ -24,7 +25,7 @@ const WHO: Who[] = ["stacklens", "operator", "store_staff", "technician"];
 
 export interface Evidence {
   id: string;
-  kind: "incident" | "signal" | "kiosk" | "diagnostics" | "store" | "fleet" | "recovery" | "runbook" | "history";
+  kind: "incident" | "signal" | "kiosk" | "diagnostics" | "store" | "fleet" | "recovery" | "runbook" | "history" | "manual";
   at: string | null;
   text: string;
 }
@@ -53,6 +54,9 @@ export interface Brief {
 }
 
 const DIAGNOSTICS_FRESH_MIN = 15;
+// A manual passage without a matching error code needs at least this search score to become evidence.
+const MANUAL_MIN_SCORE = 6;
+const MANUAL_EVIDENCE_CHARS = 900;
 const BRIEF_AI_TIMEOUT_MS = 45_000;
 
 function iso(v: unknown): string | null {
@@ -81,9 +85,9 @@ interface Context {
 }
 
 function adder(ctx: Context) {
-  return (name: string, kind: Evidence["kind"], text: string, at: unknown = null): string => {
+  return (name: string, kind: Evidence["kind"], text: string, at: unknown = null, max = 400): string => {
     const id = `E${ctx.evidence.length + 1}`;
-    ctx.evidence.push({ id, kind, at: iso(at), text: redactText(text).slice(0, 400) });
+    ctx.evidence.push({ id, kind, at: iso(at), text: redactText(text).slice(0, max) });
     ctx.ids[name] = id;
     return id;
   };
@@ -279,6 +283,21 @@ async function gather(client: PoolClient, incidentId: number): Promise<Context |
       `Incident #${row.id}${row.kiosk_number ? ` on kiosk ${row.kiosk_number}` : ""}: confirmed cause "${row.confirmed_cause ?? "not recorded"}", action "${row.action_taken ?? "none"}", outcome ${row.outcome}`,
       row.outcome_at);
   });
+
+  // ---- the equipment manuals (phase 6a): how this kind of fault is checked or fixed ----
+  // A passage counts if it names one of the incident's error codes or matches its words strongly.
+  ctx.facts.manual = [];
+  try {
+    const { query, codes } = incidentQuery(inc.type, (inc.details?.recent_lines as string[] | undefined) ?? []);
+    const hits = await searchKnowledge(query, { codes, limit: 3 });
+    hits.filter((h) => h.matched_codes.length > 0 || h.score >= MANUAL_MIN_SCORE).forEach((h, n) => {
+      const id = add(`manual${n}`, "manual",
+        `${h.ref} "${h.heading}" (${h.title}, version ${h.version}): ${h.text.replace(/\s+/g, " ").trim()}`, null, MANUAL_EVIDENCE_CHARS);
+      ctx.facts.manual.push({ id, ref: h.ref, heading: h.heading, codes: h.matched_codes });
+    });
+  } catch (err) {
+    console.warn(`⚠️ [Brief] Manual search failed for incident ${incidentId}:`, (err as Error).message);
+  }
   return ctx;
 }
 
@@ -401,6 +420,12 @@ function rulesBrief(ctx: Context): Omit<Brief, "version" | "source" | "generated
     } else {
       next = { ...claim(`Diagnostics are in (CPU ${pct(diag.system?.cpu)}, memory ${pct(diag.system?.mem)}, disk ${pct(diag.system?.disk)}): follow the runbook's next steps.`, ids.diagnostics, ids.runbook), who: next.who };
     }
+  }
+
+  // A manual passage for the incident's own error code says how to do the next check.
+  const proc = (facts.manual ?? []).find((m: any) => m.codes.length > 0);
+  if (next && proc) {
+    next = { ...next, text: `${next.text} How to: ${proc.ref} ("${proc.heading}").`, evidence: [...next.evidence, proc.id] };
   }
 
   // Recovery is held for the store: say so in the next check.

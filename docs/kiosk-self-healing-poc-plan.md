@@ -697,6 +697,20 @@ Findings that don't cite a tool result are dropped, as in the brief. The inciden
 
 **Why.** Today the brief and the investigator know only the 10 short POC runbooks and StackLens's own resolved incidents. StackLens has no incident history yet, so `similar_incidents` returns nothing, and the runbooks say what to do but not how to do it on a particular device (how to re-pair a TP-7 terminal, how to clean an RP-80 paper sensor). The manuals and the ticket history already hold those answers.
 
+**Status (7 Dec 2026): step 6a is built and tested with the sample manuals. It hasn't been used with a real manual or the real Claude model yet; 6b to 6d aren't built.** What exists:
+- **Server** (`apps/api/src/services/knowledge/`, `routes/knowledge-routes.ts`):
+  - tables `knowledge_sources` and `knowledge_chunks`;
+  - import of Markdown, text, PDF and Word manuals, split by headings (Markdown headings, or numbered heading lines in plain text). Passages keep their section number, heading path and tables, and are tagged with the error codes and device models they name;
+  - versions: importing under the same short name adds a version and switches the old one off; the same text twice is refused; one version per manual is active;
+  - search: BM25 over Postgres full-text (no extension), headings counted double, plus a bonus for passages naming the query's error codes and for the asked device model;
+  - API at `/api/knowledge`: list, passages, search for any signed-in user; import and on/off for admins.
+- **Brief:** up to 3 manual passages as `manual` evidence (each up to 900 characters, redacted like all evidence). A passage counts if it names one of the incident's error codes or matches strongly. When one names the incident's code, the rules brief's next check ends with "How to: SK20 §4.1 (…)" and cites it. The Claude brief prompt says how to use manual evidence.
+- **Investigator:** an eleventh read-only tool, `search_manual(query, device_model)`: up to 4 passages with reference, manual and version. The system prompt tells it to check the manual before choosing a next step for an error code or a part, and that a manual doesn't show what happened on this kiosk.
+- **UI:** a **Knowledge** page: how manuals are used, import (admins), the manuals with version, passage count and an on/off switch, each manual's passages, and a search box using the same search.
+- **Tests** (`phase6a_test.py`, 51/51): access (no login, non-admin), import and refusals (repeat, file type, empty file, bad short name), versions and switching, passage references and tagging, search (error code, wording, device filter, odd characters), plain text, a Word file with heading styles and a text PDF (title, chapters, and a numbered step broken across PDF lines not taken for a heading), the brief's manual evidence and next check, the brief with manuals off, and the investigator tool. Phase 4 (54/54) passes with these changes.
+- **Sample evaluation:** the right manual section is in the top 5 for 14 of the 14 sample cases, and first for 13. The cases were written alongside the manuals, so this proves the mechanics, not the quality on real manuals.
+- **Not done:** a real manual (Q15), including a scanned PDF (needs text recognition) and real Word and PDF layouts (the tests use small generated files); the investigator's tool used by the real model. The phase 5a suite wasn't rerun: its shared test helper was lost; the investigator change is one added tool and a prompt paragraph, tested directly.
+
 **Approach: retrieval, not training (proposed decision D13).**
 - No model is trained or fine-tuned on manuals or tickets. They're split into passages, indexed, and searched when a question comes up. Claude reads the passages it gets back and cites them.
 - **Why not training:**

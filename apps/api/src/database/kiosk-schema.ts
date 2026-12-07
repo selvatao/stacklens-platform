@@ -608,6 +608,47 @@ const KIOSK_SCHEMA_STATEMENTS = [
       '["The metric reaches the fixed S5 limits", "The kiosk app crashes or freezes"]',
       'POC runbook v1')
    ON CONFLICT (incident_type, version) DO NOTHING`,
+
+  // ---------- phase 6a: knowledge from equipment manuals (plan §6 phase 6, D13) ----------
+  // One row per imported document version. Re-importing a document under the same short name adds a
+  // new version and switches the old one off; old versions stay for the audit trail.
+  `CREATE TABLE IF NOT EXISTS knowledge_sources (
+     id SERIAL PRIMARY KEY,
+     kind TEXT NOT NULL DEFAULT 'manual',          -- manual (ticket_import comes in phase 6b)
+     doc_ref TEXT NOT NULL,                        -- short name used in citations, e.g. SK20
+     title TEXT NOT NULL,
+     version_label TEXT,
+     version INTEGER NOT NULL DEFAULT 1,
+     file_name TEXT,
+     file_type TEXT,
+     sha256 TEXT NOT NULL,
+     device_models TEXT[] NOT NULL DEFAULT '{}',
+     trust TEXT NOT NULL DEFAULT 'manual',         -- manual > runbook > ticket
+     active BOOLEAN NOT NULL DEFAULT TRUE,
+     passage_count INTEGER NOT NULL DEFAULT 0,
+     raw_text TEXT NOT NULL,
+     uploaded_by INTEGER REFERENCES users(id),
+     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+     deactivated_at TIMESTAMPTZ,
+     UNIQUE (doc_ref, version)
+   )`,
+  // One row per passage: a manual section with its path, number and the codes and models it names.
+  `CREATE TABLE IF NOT EXISTS knowledge_chunks (
+     id SERIAL PRIMARY KEY,
+     source_id INTEGER NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,
+     seq INTEGER NOT NULL,
+     section_num TEXT,
+     heading TEXT NOT NULL,
+     section_path TEXT NOT NULL,
+     text TEXT NOT NULL,
+     search_text TEXT NOT NULL,
+     error_codes TEXT[] NOT NULL DEFAULT '{}',
+     device_models TEXT[] NOT NULL DEFAULT '{}',
+     words INTEGER NOT NULL,
+     UNIQUE (source_id, seq)
+   )`,
+  `CREATE INDEX IF NOT EXISTS knowledge_chunks_fts_idx ON knowledge_chunks USING GIN (to_tsvector('english', search_text))`,
+  `CREATE INDEX IF NOT EXISTS knowledge_chunks_codes_idx ON knowledge_chunks USING GIN (error_codes)`,
 ];
 
 export async function ensureKioskSchema(): Promise<void> {

@@ -1027,6 +1027,47 @@ export const runbooks = pgTable("runbooks", {
     typeVersionIdx: uniqueIndex("runbooks_incident_type_version_key").on(t.incidentType, t.version),
 }));
 
+// Phase 6a: equipment manuals as searchable passages (D13: retrieval, not training).
+export const knowledgeSources = pgTable("knowledge_sources", {
+    id: serial("id").primaryKey(),
+    kind: text("kind").notNull().default("manual"),
+    docRef: text("doc_ref").notNull(),
+    title: text("title").notNull(),
+    versionLabel: text("version_label"),
+    version: integer("version").notNull().default(1),
+    fileName: text("file_name"),
+    fileType: text("file_type"),
+    sha256: text("sha256").notNull(),
+    deviceModels: text("device_models").array().notNull().default(sql`'{}'::text[]`),
+    trust: text("trust").notNull().default("manual"),
+    active: boolean("active").notNull().default(true),
+    passageCount: integer("passage_count").notNull().default(0),
+    rawText: text("raw_text").notNull(),
+    uploadedBy: integer("uploaded_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deactivatedAt: timestamp("deactivated_at", { withTimezone: true }),
+}, (t) => ({
+    refVersionIdx: uniqueIndex("knowledge_sources_doc_ref_version_key").on(t.docRef, t.version),
+}));
+
+export const knowledgeChunks = pgTable("knowledge_chunks", {
+    id: serial("id").primaryKey(),
+    sourceId: integer("source_id").notNull().references(() => knowledgeSources.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    sectionNum: text("section_num"),
+    heading: text("heading").notNull(),
+    sectionPath: text("section_path").notNull(),
+    text: text("text").notNull(),
+    searchText: text("search_text").notNull(),
+    errorCodes: text("error_codes").array().notNull().default(sql`'{}'::text[]`),
+    deviceModels: text("device_models").array().notNull().default(sql`'{}'::text[]`),
+    words: integer("words").notNull(),
+}, (t) => ({
+    sourceSeqIdx: uniqueIndex("knowledge_chunks_source_id_seq_key").on(t.sourceId, t.seq),
+    ftsIdx: index("knowledge_chunks_fts_idx").using("gin", sql`to_tsvector('english', ${t.searchText})`),
+    codesIdx: index("knowledge_chunks_codes_idx").using("gin", t.errorCodes),
+}));
+
 // Type exports
 export type User = typeof users.$inferSelect;
 export type InsertUser = {

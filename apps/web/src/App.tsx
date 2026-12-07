@@ -30,6 +30,7 @@ import FleetPage from "@/pages/fleet";
 import KioskDetailPage from "@/pages/kiosk-detail";
 import IncidentsPage from "@/pages/incidents";
 import PlaybooksPage from "@/pages/playbooks";
+import KnowledgePage from "@/pages/knowledge";
 import KioskAnalyticsPage from "@/pages/kiosk-analytics";
 import POSScenariosPage from "@/pages/pos-scenarios";
 import TrainingUpload from "@/pages/training-upload";
@@ -111,6 +112,7 @@ function Router() {
       <Route path="/fleet/:id" component={KioskDetailPage} />
       <Route path="/incidents" component={IncidentsPage} />
       <Route path="/playbooks" component={PlaybooksPage} />
+      <Route path="/knowledge" component={KnowledgePage} />
       <Route path="/kiosk-analytics" component={KioskAnalyticsPage} />
       <Route component={NotFound} />
     </Switch>
