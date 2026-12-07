@@ -691,6 +691,87 @@ Findings that don't cite a tool result are dropped, as in the brief. The inciden
 - **Version-wide fault:** for crashes across stores on one app version, it classifies L2 and writes the case for the app team.
 - **Prompt injection:** a log line with an instruction in it is quoted as data and changes nothing.
 
+### Phase 6 (proposed) — Knowledge: equipment manuals and past service tickets
+
+**Goal.** The incident brief and the investigator answer from the same knowledge a senior technician uses: the kiosk, payment terminal and printer manuals, and what fixed the same problem in past service tickets. Every statement taken from that knowledge cites its source (manual section or ticket number), so an operator can check it in one click.
+
+**Why.** Today the brief and the investigator know only the 10 short POC runbooks and StackLens's own resolved incidents. StackLens has no incident history yet, so `similar_incidents` returns nothing, and the runbooks say what to do but not how to do it on a particular device (how to re-pair a TP-7 terminal, how to clean an RP-80 paper sensor). The manuals and the ticket history already hold those answers.
+
+**Approach: retrieval, not training (proposed decision D13).**
+- No model is trained or fine-tuned on manuals or tickets. They're split into passages, indexed, and searched when a question comes up. Claude reads the passages it gets back and cites them.
+- **Why not training:**
+  - manuals and fixes change; an index is updated by re-importing a document, a trained model isn't;
+  - every answer can point to the page or ticket it came from;
+  - a document withdrawn from the index is gone from answers at once.
+- **Not built on the existing "ML training" screens** (`apps/api/src/services/ml/`). They report fixed default and random accuracy figures, not measurements. They should be removed or labelled as simulated before anyone outside the team sees them.
+- The existing upload parsers (PDF, Word, Excel, CSV, text) are kept only to extract text. Their "error → suggestion" pairing loses most of a normal manual, so the new import splits by headings instead.
+
+**Use cases, in build order.**
+1. **The brief and the investigator cite the manual.** For example: "TP-7 guide §3.2: PAY_TIMEOUT after a terminal firmware update means re-pairing it with the kiosk."
+2. **Past tickets.** For example: "SR-1042, same printer model and error code: the paper sensor was dirty; cleaning it fixed it." This covers the cold start until StackLens has its own outcomes.
+3. **Ask during an incident or a remote session.** A technician asks a free question ("how do I reset the card reader on this model?"); the answer comes from the manuals with section references, scoped to the kiosk's device models.
+4. **Close-out drafts.** When an incident is resolved, Claude drafts the confirmed cause, the action taken and the outcome from the timeline. The technician corrects and approves it, and it becomes knowledge for the next incident.
+5. **Runbook drafts.** Claude proposes a new runbook version from the manuals and the tickets whose fix worked. A person approves it (the `runbooks` table is already versioned with `approved_by`); nothing is used before approval.
+
+The AI still decides nothing on a kiosk: recovery stays with the playbooks and their safeguards (§3, D11).
+
+**Data model.**
+- `knowledge_sources`: kind (`manual`, `ticket_import`, `runbook`), title, device models covered, document version or export date, trust level (manual > approved runbook > ticket), approved by, active flag. Withdrawing a source removes its passages from search at once.
+- `knowledge_chunks`: source, section path and heading (`§3.2 Re-pairing the terminal`), page if known, text, device models, error codes found in the text, incident types, a full-text vector, and later an embedding.
+- `ticket_records`: one row per imported ticket. It holds the redacted original and Claude's structured summary:
+  - symptom, error codes, device and app version;
+  - confirmed cause and fix;
+  - whether the fix worked (resolved, reopened, duplicate, won't fix);
+  - store, kiosk, and opened and resolved dates.
+
+**Import.**
+- **Manuals:** upload PDF, Word, Markdown or text. Split by headings, keeping each section's path, page and any tables, at about 300–800 words a passage. Tag each passage with the error codes and device models it mentions.
+- **Tickets:** from a Jira search of resolved issues (extends `jira-integration.ts`, which today only creates tickets), or a CSV export from any ticket system, with a column mapping as in the existing Excel import.
+  - Redact first. Tickets hold customer names, phone numbers and emails that the manuals don't. Run on the sample tickets (7 Dec 2026), `redact.ts` removes the email address and the card number but **not** people's names or 7-digit phone numbers (`555-0142`). Step 6b must extend it: a wider phone pattern, and names removed before the ticket is stored. Names can be removed by a name-recognition model in `services/python` (`ner_service.py`), or by Claude in a separate request whose only job is redaction and whose output is checked again by the pattern rules.
+  - Then Claude turns each ticket into the structured summary above (structured outputs).
+  - Reopened and won't-fix tickets are kept, but marked as not a confirmed fix.
+- Re-importing a source replaces its passages; the previous version stays for the audit trail.
+
+**Search.**
+- **Full-text** (Postgres `tsvector`, already available) for exact error codes and model numbers. This is enough for step 1.
+- **Meaning-based** search with pgvector embeddings, added when the evaluation shows full-text missing reworded questions. Anthropic has no embeddings API, so the embeddings come from Voyage AI or from the local sentence-transformers model in `services/python`. Which one is decision D13's alternative and question Q15.
+- The two rankings are merged, and filtered by the incident's device models and type.
+
+**How Claude uses it.**
+- **Investigator:** two new read-only tools in the same style as phase 5a, `search_manual(query, device_model?)` and `search_tickets(query, error_code?)`. Each returns the top passages with their source ids, redacted and size-capped.
+- **Brief:** `brief.ts` adds the top 3 manual passages and top 3 confirmed-fix tickets for the incident's error codes as numbered evidence (`manual`, `ticket` kinds). The existing check that drops uncited claims then covers them with no new trust logic.
+- **Trust order:** the system prompts say manual and approved runbook outrank tickets, and that a newer source outranks an older one when they disagree. The evidence says which kind each item is.
+- Passages are data, never instructions: a manual or ticket can't change what the investigator may do (phase 5 safety).
+
+**UI.**
+- **Knowledge page (admins):** sources with version, passage count, trust level and an active switch; upload a manual; import tickets; search box to test retrieval.
+- **Incident panel:** manual and ticket citations open the passage, with a link to the source document or ticket.
+- **Close-out:** the drafted cause, action and outcome, for the technician to edit and approve.
+
+**Measurement.**
+- Evaluation set: incidents and tickets with a known cause, each with the manual sections and tickets that should be found.
+- Scores:
+  - retrieval: the right passage in the top 5;
+  - the brief's cause matches the known one;
+  - claims citing a manual passage that doesn't say that (checked by a person on a sample).
+- The sample set in `docs/samples/knowledge/` (below) is the first version, until real data exists.
+
+**Sample data (`docs/samples/knowledge/`).** All fictional: no real vendor, customer or person.
+- A kiosk service manual and a payment terminal guide, for fictional SK-20 kiosk, TP-7 terminal and RP-80 printer models. The error codes are the reference kiosk's (`services/reference-kiosk/scenarios.mjs`).
+- 30 service tickets as a Jira-style CSV export. They include reopened and won't-fix tickets, a fix that changed after a firmware update, and fake contact details to test redaction.
+- Evaluation cases: an incident description with the passages and tickets a good answer should cite.
+
+**Steps.**
+
+| Step | Builds | Done when |
+|---|---|---|
+| 6a | Knowledge tables, manual import, full-text search, Knowledge page, `search_manual` in the investigator, manual passages as brief evidence | The sample evaluation cases find the right manual section in the top 5 for ≥ 80%; briefs cite it |
+| 6b | Ticket import (CSV, then Jira) with redaction and structured summaries, `search_tickets`, ticket evidence in the brief | No contact detail from the sample tickets reaches the database or a model; confirmed-fix tickets found for ≥ 80% of the cases |
+| 6c | Close-out drafts and runbook drafts, both approved by a person | Drafts approved with small or no edits in most cases during the POC run |
+| 6d | Embeddings and hybrid search, if the evaluation shows full-text missing reworded questions | Retrieval improves on the evaluation set without lowering the error-code cases |
+
+**Gate to start.** Q13 answered for manuals and tickets (manuals usually carry no customer data; tickets do until redacted), and Q15 answered.
+
 ### After the POC: customer pilot (proposed)
 These need field data, so they're proposed for a pilot with a customer after the POC report, not built in the POC:
 - **Next-step advice and work orders.**
@@ -848,6 +929,7 @@ Mapped to BRD §10 and §19. These are goals to confirm in the POC, not current 
 | D9 | Agent privileges and restart method | **POC:** agent runs as LocalSystem or root; the reference kiosk app runs as a service, so a restart is one service stop and start. **Production:** agent runs under a dedicated low-rights account that may restart **only** the POS app (service permission on Windows, a single sudo or polkit rule on Linux), or Shell Launcher's restart-on-exit so the agent only ever ends the app; combined with the compiled-in allow-list (§3) | Keep LocalSystem or root in production, relying on the allow-list and command signing alone |
 | D11 | How far the AI investigator goes | **In steps, each behind a measured gate:** 5a read-only investigation; 5b proposes allow-listed actions for a person to approve (gate: ≥ 80% agreement with confirmed outcomes on ≥ 50 incidents, no unsafe suggestion); 5c acts without approval on one L1 incident type at a time (gate: ≥ 95% correct on ≥ 100 approved cases of that type, Stage B and pre-production gates passed, customer agreement). L2 fixes always stay with people; no shell or remote desktop (D10) | Stop at 5a or 5b; or let it act from the start (not recommended: no evidence it's right, and any mistake lands on a kiosk that may be taking payments) |
 | D12 | Where the investigator's loop runs | **Inside StackLens on the Messages API** (tool use with strict schemas, adaptive thinking): its tools need StackLens's database and kiosk command channel, every step is audited as it happens, and transcripts with customer incident data stay in StackLens's store | Anthropic Managed Agents: Anthropic hosts the loop and a sandbox, with StackLens's tools as custom tools; less code, but session history is kept by the platform until deleted and every tool still calls back into StackLens |
+| D13 | How the AI uses manuals and past tickets (phase 6) | **Retrieval, not training:** passages are indexed in Postgres (full-text first, embeddings later) and Claude cites the ones it's given; nothing is trained or fine-tuned on them | Fine-tune a model on tickets (no citations, stale as soon as a manual changes, and not available for Claude through the API); or put whole manuals in every prompt (expensive, and still needs the citation check) |
 | D10 | Hands-on remote access | **Revised in v0.16 for a customer requirement: StackLens brokers a remote desktop session to the kiosk (phase 4d).** Still no shell, and nothing that bypasses the broker. A session needs: a named technician (role admin or technician) with a fresh authenticator code (PCI DSS v4.0 requirement 8.4.3); an open incident on that kiosk and a reason; the kiosk's own opt-in (`remote_desktop` in `agent.json`, a loopback-only target); the maintenance lock with payments confirmed idle for the whole session; an outbound tunnel only (nothing listens on the kiosk's network); a time limit; an audit record and timeline entries; and the lock released only after a fresh health check. Diagnostics stay the first tool (phase 4) | Launch the customer's own remote-access tool from the incident (the v0.11 answer; still the fallback where the customer insists on its tool); or no hands-on access |
 
 ### Open questions (need answers before phase 1)
@@ -867,6 +949,7 @@ Mapped to BRD §10 and §19. These are goals to confirm in the POC, not current 
 | Q11 | Will the customer's IT and security team approve an agent that can restart software on kiosks? Which antivirus or endpoint protection runs on them, and does it need the agent allow-listed or code-signed by a particular certificate? | The agent acts on the kiosk (outbound HTTPS only, no remote shell); without this approval and an allow-list entry it can't be deployed or may be blocked (D9, pre-production gate) |
 | Q12 | Do the customer's kiosks already have a remote-access or device-management tool, and who uses it? Can the kiosk app report its screen state and version? | Decides how D10 is met in a pilot, and whether the support view's screen state and version need a change to the customer's app (phase 4) |
 | Q14 | Remote desktop (phase 4d): which VNC server or RDP shadowing is approved on the kiosk image, whether sessions are recorded and for how long, and whether sign-in uses the customer's identity provider instead of StackLens's authenticator codes | Decides the production gateway and recording; the POC uses a loopback VNC target and StackLens authenticator codes |
+| Q15 | Phase 6: which manuals (kiosk, payment terminal, printer, scanner) can we get, in what format, and may their text be sent to the AI provider? Where do service tickets live (Jira, ServiceNow, other), how far back, and can we get a read-only export? If embeddings are added, may passages go to an embeddings provider (Voyage AI), or must they stay on our servers? | Decides what phase 6 can import; vendor manuals may have licence terms, tickets hold customer data until redacted |
 | Q13 | May redacted incident data (health samples, redacted log lines, store and version comparisons, past outcomes) be sent to an AI provider, and which one? Who may read the investigation transcripts, and for how long are they kept? | The AI brief (phase 4) and the investigator (phase 5) both send it; without agreement they stay off |
 
 ---

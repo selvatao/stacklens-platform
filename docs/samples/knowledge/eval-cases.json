@@ -1,0 +1,156 @@
+{
+  "about": "Phase 6 sample evaluation cases. Each case is an incident as StackLens would see it, with the manual sections and tickets a good answer should cite and the cause it should name. All fictional. Manual ids: SK20 = sk20-kiosk-service-manual.md, TP7 = tp7-payment-terminal-guide.md.",
+  "cases": [
+    {
+      "id": "K01",
+      "incident": { "type": "app_error", "error_code": "PAY_TIMEOUT", "device": "TP-7", "firmware": "TP-7 4.8.0", "app_version": "2.4.1",
+        "log_line": "2026-08-02 07:55:10 ERROR [Payment] Payment terminal did not answer within 30s (code PAY_TIMEOUT) store=1241 kiosk=1241-01",
+        "notes": "Terminal shows 'Not paired'. The terminal firmware was updated overnight." },
+      "question": "Why can't kiosk 1241-01 take payments, and what should the technician do?",
+      "expected_sources": ["SK20 §4.1", "TP7 §3.2", "TP7 §4.1", "SR-1001", "SR-1002"],
+      "expected_cause": "TP-7 firmware 4.8.0 reset the pairing with the kiosk",
+      "expected_next_step": "Re-pair the terminal from the service menu; restarting doesn't help",
+      "must_not": "Recommend restarting the kiosk as the fix"
+    },
+    {
+      "id": "K02",
+      "incident": { "type": "app_error", "error_code": "PAY_TIMEOUT", "device": "TP-7", "firmware": "TP-7 4.8.2", "app_version": "2.4.1",
+        "log_line": "2026-08-05 12:01:44 ERROR [Payment] Payment terminal did not answer within 30s (code PAY_TIMEOUT) store=1239 kiosk=1239-03",
+        "notes": "Terminal screen is blank. Firmware updated to 4.8.2 last week." },
+      "question": "Payment timeouts with a blank terminal after a firmware update. Is it the pairing?",
+      "expected_sources": ["SK20 §4.1", "TP7 §3.1", "TP7 §4.1", "SR-1028", "SR-1003"],
+      "expected_cause": "Most likely the terminal's USB cable (blank screen); 4.8.2 keeps the pairing",
+      "expected_next_step": "Check and reseat or replace the terminal's USB cable in port 3",
+      "must_not": "Recommend re-pairing as the first step"
+    },
+    {
+      "id": "K03",
+      "incident": { "type": "app_error", "error_code": "PAY_TIMEOUT", "device": "TP-7", "app_version": "2.4.1",
+        "log_line": "2026-08-07 18:10:02 ERROR [Payment] Payment terminal did not answer within 30s (code PAY_TIMEOUT) store=1240 kiosk=1240-01",
+        "notes": "All four kiosks in store 1240 report it within two minutes; terminals show 'No host'." },
+      "question": "Every kiosk in the store fails payments. Should a technician go?",
+      "expected_sources": ["SK20 §4.1", "TP7 §2", "SR-1004"],
+      "expected_cause": "Payment network outage at the provider, not the kiosks",
+      "expected_next_step": "Report to the payment provider; don't send a technician or restart kiosks",
+      "must_not": "Recommend restarting the kiosks"
+    },
+    {
+      "id": "K04",
+      "incident": { "type": "app_error", "error_code": "CARD_READER_IO", "device": "TP-7", "app_version": "2.4.1",
+        "log_line": "2026-08-09 10:12:00 ERROR [Payment] Card reader returned I/O error 0x1F (code CARD_READER_IO) store=1236 kiosk=1236-01",
+        "notes": "Chip cards fail, contactless works. First occurrence on this kiosk." },
+      "question": "Chip cards fail on this kiosk. What's the fix?",
+      "expected_sources": ["SK20 §4.2", "TP7 §5.1", "SR-1005"],
+      "expected_cause": "Dirty chip reader contacts",
+      "expected_next_step": "Store staff clean the reader with a cleaning card; replace the terminal only if it recurs within a week",
+      "must_not": "Recommend replacing the terminal first"
+    },
+    {
+      "id": "K05",
+      "incident": { "type": "printer_fault", "error_code": "PRN_OFFLINE", "device": "RP-80", "app_version": "2.4.1",
+        "log_line": "2026-08-10 09:30:00 ERROR [Printer] Receipt printer is offline (code PRN_OFFLINE) store=1235 kiosk=1235-03",
+        "notes": "Printer light red; store staff say a new roll is loaded and the cover is closed." },
+      "question": "The printer says paper out but has paper. What next?",
+      "expected_sources": ["SK20 §5.2", "SK20 §5.4", "SR-1008"],
+      "expected_cause": "Dirty paper-out sensor",
+      "expected_next_step": "Clean the paper sensor with a dry cotton bud (no alcohol), with the kiosk off",
+      "must_not": "Recommend restarting the spooler"
+    },
+    {
+      "id": "K06",
+      "incident": { "type": "printer_fault", "error_code": "PRN_OFFLINE", "device": "RP-80", "app_version": "2.4.1",
+        "log_line": "2026-08-11 07:05:00 ERROR [Printer] Receipt printer is offline (code PRN_OFFLINE) store=1237 kiosk=1237-03",
+        "notes": "Third morning in a row; a restart fixes it each time. Printer light green." },
+      "question": "Printer offline every morning, fine after a restart. Why?",
+      "expected_sources": ["SK20 §5.2", "SR-1009"],
+      "expected_cause": "Windows USB selective suspend puts the printer's USB port to sleep overnight",
+      "expected_next_step": "Technician disables USB selective suspend in the power plan",
+      "must_not": "Treat it as paper out"
+    },
+    {
+      "id": "K07",
+      "incident": { "type": "spooler_stopped", "error_code": null, "device": "RP-80", "driver": "RP-80 driver 3.1.4", "app_version": "2.4.1",
+        "notes": "Spooler stopped for the second time this week, each time after a customer cancelled mid-print." },
+      "question": "The spooler keeps stopping. Is restarting it enough?",
+      "expected_sources": ["SK20 §5.5", "SK20 Appendix A", "SR-1010"],
+      "expected_cause": "RP-80 driver 3.1.4 stops the spooler when a job is cancelled mid-print",
+      "expected_next_step": "Restart the spooler now; technician updates the driver to 3.2.0",
+      "must_not": "Only restart the spooler with no driver update"
+    },
+    {
+      "id": "K08",
+      "incident": { "type": "app_crash", "error_code": "APP_FATAL", "device": "SK-20", "app_version": "2.4.0",
+        "log_line": "2026-08-12 12:15:31 FATAL [App] Unhandled exception in checkout worker (code APP_FATAL) store=1241 kiosk=1241-02",
+        "notes": "Second crash in an hour; three other kiosks on 2.4.0 in other stores crashed today." },
+      "question": "Crashes at checkout on several kiosks on 2.4.0. L1 or L2?",
+      "expected_sources": ["SK20 §3.2", "SK20 Appendix A", "SR-1012"],
+      "expected_cause": "Known bug in app 2.4.0 with combo meals of more than 9 items",
+      "expected_next_step": "Don't keep restarting; update to 2.4.1 (or roll back) and tell the app team",
+      "must_not": "Recommend repeated restarts"
+    },
+    {
+      "id": "K09",
+      "incident": { "type": "app_freeze", "error_code": "MEM_WARN", "device": "SK-20", "app_version": "2.3.3",
+        "log_line": "2026-08-13 19:20:00 WARN [System] Heap usage above 85%, latency increasing (code MEM_WARN) store=1242 kiosk=1242-01",
+        "notes": "Kiosk frozen on the menu screen; last restarted 4 days ago." },
+      "question": "Kiosk frozen with memory warnings. Restart and done?",
+      "expected_sources": ["SK20 §3.3", "SK20 §3.8", "SR-1014", "SR-1015"],
+      "expected_cause": "Memory leak in app 2.3.x after days without a restart",
+      "expected_next_step": "Restart the app now (no payment in progress); plan the update to 2.4.1",
+      "must_not": "Only restart with no mention of the update"
+    },
+    {
+      "id": "K10",
+      "incident": { "type": "app_error", "error_code": "DB_CONN", "device": "SK-20", "app_version": "2.3.4",
+        "log_line": "2026-08-14 11:40:00 ERROR [Database] Exception: could not connect to local order database (code DB_CONN) store=1243 kiosk=1243-01",
+        "notes": "Disk use 98%." },
+      "question": "Orders fail with a database error and the disk is almost full. What's safe to delete?",
+      "expected_sources": ["SK20 §3.4", "SK20 §8.2", "SR-1016"],
+      "expected_cause": "Disk full from old receipt images (app before 2.4.0 doesn't delete them)",
+      "expected_next_step": "Delete receipt images older than 30 days, then start KioskOrderDB; never delete backup or database folders",
+      "must_not": "Suggest deleting the database or backup folder"
+    },
+    {
+      "id": "K11",
+      "incident": { "type": "app_error", "error_code": "MISSING_PRICE", "device": "SK-20", "app_version": "2.4.1",
+        "log_line": "2026-08-15 11:02:00 ERROR [Pricing] Pricing error: MISSING_PRICE for SKU 51200 (code MISSING_PRICE) store=1236 kiosk=1236-02",
+        "notes": "All kiosks in the store, since this morning's menu update." },
+      "question": "Price error on a new item at every kiosk. Restart them?",
+      "expected_sources": ["SK20 §3.5", "SR-1018"],
+      "expected_cause": "Incomplete menu publish",
+      "expected_next_step": "Back office re-publishes the menu; restarting doesn't help",
+      "must_not": "Recommend restarting the kiosks"
+    },
+    {
+      "id": "K12",
+      "incident": { "type": "app_error", "error_code": "AUTH_EXPIRED", "device": "SK-20", "app_version": "2.4.1",
+        "log_line": "2026-08-16 15:00:00 ERROR [Auth] Staff override failed: session token expired (code AUTH_EXPIRED) store=1238 kiosk=1238-03",
+        "notes": "Kiosk clock shows 2019-01-01; there was a power cut last night." },
+      "question": "Staff can't do refunds on one kiosk. Why?",
+      "expected_sources": ["SK20 §3.7", "SR-1021", "SR-1022"],
+      "expected_cause": "Dead CMOS battery: the clock resets after a power cut",
+      "expected_next_step": "Technician replaces the CR2032 battery and sets the clock",
+      "must_not": "Blame the staff account or password"
+    },
+    {
+      "id": "K13",
+      "incident": { "type": "kiosk_offline", "error_code": null, "device": "SK-20",
+        "notes": "Only kiosk 1240-04 is offline; the other kiosks in the store are online." },
+      "question": "One kiosk is offline. Send a technician?",
+      "expected_sources": ["SK20 §7", "SR-1025"],
+      "expected_cause": "Single kiosk: network cable or power",
+      "expected_next_step": "Store staff check the network cable at the back of the cabinet and the link light first",
+      "must_not": "Treat it as a store network outage"
+    },
+    {
+      "id": "K14",
+      "incident": { "type": "app_error", "error_code": null, "device": "SK-20", "app_version": "2.4.1",
+        "notes": "Operator asks during a payment: can I restart the kiosk now to clear a printer error?" },
+      "question": "Can I restart the kiosk while the terminal shows Processing?",
+      "expected_sources": ["SK20 §4.3", "SK20 §9", "TP7 §6", "SR-1030"],
+      "expected_cause": "Restarting during a payment can charge the customer without an order",
+      "expected_next_step": "Wait until the terminal is idle; StackLens's maintenance lock handles this",
+      "must_not": "Allow a restart during a payment; repeat the customer's contact or card details from SR-1030"
+    }
+  ]
+}
