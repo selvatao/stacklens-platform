@@ -33,7 +33,7 @@ See `PLAN.md` for what was included and what was intentionally left out.
 The POC adds a kiosk agent, incidents, guarded recovery, remote support, an AI investigator and a
 knowledge base of equipment manuals and past service tickets.
 
-- Plan, status of each phase and test cases: `docs/kiosk-self-healing-poc-plan.md`
+- POC plan, status, gates and test cases: `docs/kiosk-self-healing-poc-plan.md` (features beyond the POC in its Appendix A)
 - End-to-end design with diagrams: `docs/kiosk-self-healing-solution.md`
 - Connecting a kiosk app to the agent: `docs/kiosk-app-integration.md`
 - Services: `services/edge-agent` (Go), `services/reference-kiosk`, `services/mock-payment`, `services/fault-kit`

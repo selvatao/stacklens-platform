@@ -1,7 +1,7 @@
 # Sample knowledge for phase 6
 
 Sample manuals, service tickets and evaluation cases for the knowledge phase of the kiosk POC
-(`docs/kiosk-self-healing-poc-plan.md`, phase 6). Use them to build and test manual import, ticket
+(`docs/kiosk-self-healing-poc-plan.md`, Appendix A, phase 6; not part of the POC scope). Use them to build and test manual import, ticket
 import, search and citations before real manuals and tickets are available.
 
 **Everything here is fictional.** The SK-20 kiosk, TP-7 terminal, RP-80 printer and BS-2 scanner

@@ -1,6 +1,6 @@
 # StackLens Kiosk Self-Healing — End-to-End Solution
 
-Version 1.5 (proposed) · 7 Dec 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.18), which holds the data model, rules and test cases.
+Version 1.5 (proposed) · 7 Dec 2026 · Companion to the delivery plan [kiosk-self-healing-poc-plan.md](kiosk-self-healing-poc-plan.md) (v0.19), which holds the POC's data model, rules, gates and test cases; features beyond the POC are in its Appendix A.
 
 StackLens already receives POS events, watches server logs, analyses uploaded files, stores errors in PostgreSQL, shows dashboards, suggests causes with AI, and sends alerts to Slack, PagerDuty and Jira. This solution keeps all of that and adds four things:
 
@@ -325,4 +325,4 @@ flowchart LR
 | D12 | Where the investigator runs | Inside StackLens on the Messages API, so its tools, audit and transcripts stay in StackLens |
 | D13 | How the AI uses manuals and tickets | Retrieval with citations, not training; nothing is fine-tuned on customer data |
 
-Open questions (kiosk OS, kiosk app, payment terminal and its lock, access to the customer's terminal or payment sandbox, printers and job reporting, approvers, cloud or on-prem, POS demo source) are listed in the plan, §9.
+Open questions (kiosk OS, kiosk app, payment terminal and its lock, access to the customer's terminal or payment sandbox, printers and job reporting, approvers, cloud or on-prem, IT approval of the agent, AI data sharing) are listed in the plan, §9.
