@@ -432,7 +432,7 @@ Mapped to BRD §10 and §19. These are goals to confirm in the POC run.
 | Q8 | Cloud or on-premises deployment for the POC server? | TLS, networking, how the agent reaches the server |
 | Q10 | After the POC: can we get the customer's payment terminal or a sandbox of their backend? Can its lock carry an owner tag? | The pre-production gate can't pass without it |
 | Q11 | Will the customer's IT and security approve an agent that can restart software on kiosks? Which endpoint protection runs on them? | Without approval and an allow-list entry the agent can't be deployed (D9) |
-| Q12 | Do the customer's kiosks already have a remote-access tool? Can the kiosk app report its screen state and version? | D10 in a pilot; whether the support view needs a change to the customer's app |
+| Q12 | Do the customer's kiosks already have a remote-access tool? Can the kiosk app report its screen state and version? | D10 in a pilot (usual practice: Appendix A); whether the support view needs a change to the customer's app |
 | Q13 | May redacted incident data be sent to an AI provider, and which one? | The Claude brief stays off without agreement; the rules brief needs none |
 
 ---
@@ -464,3 +464,25 @@ These were built on request and tested against stand-ins, but they aren't part o
 **Questions.** Q14: which VNC server or RDP shadowing is approved on the kiosk image, whether sessions are recorded, and whether sign-in uses the customer's identity provider. Q15: which manuals and ticket exports we can get, and whether their text may go to the AI or an embeddings provider.
 
 **Proposed for a customer pilot, not built:** next-step advice and work orders; fleet and rollout analysis; view-only screen capture if app-reported screen state isn't enough; early warning beyond baselines for signal types that meet D5; session recording at a gateway. **Not planned:** a remote shell, remote software updates and reimaging, customer-facing kiosk features, OS virtualisation.
+
+### Remote access in production: usual practice
+
+Background for Q12 and Q14, from general industry practice (8 Dec 2026; confirm product details with the vendors). Remote desktop isn't part of the POC.
+
+**What 4d does today.** VNC only. The agent tunnels to a VNC server on the kiosk's loopback and the browser shows it with noVNC; the server records every session as `vnc`. The agent's `remote_desktop` setting accepts `"protocol": "rdp"`, but nothing on the server or in the browser can show RDP, so RDP isn't usable.
+
+**How the screen is reached.**
+- **A commercial remote-support or device-management tool is the norm** for kiosk and POS fleets: for example TeamViewer (Tensor), BeyondTrust Remote Support, Splashtop, ConnectWise ScreenConnect or Microsoft Intune Remote Help; SOTI MobiControl, 42Gears or Hexnode for dedicated devices; or the ATM and POS vendors' own tools (NCR, Diebold Nixdorf, KAL). Their agent captures the console screen and connects out to a broker, so nothing listens on the store network, as in 4d.
+- **RDP is avoided on POS devices.** Exposed RDP is a common way in for ransomware, and an RDP sign-in takes over or locks the kiosk's screen. Where it's used, it's behind a VPN or RD Gateway. RDP shadowing (`mstsc /shadow`, enabled by group policy) is common on terminal servers and virtual desktops but rare on kiosks, and a browser needs a gateway such as Apache Guacamole to show it.
+- **VNC** appears in older or home-grown setups. Its own security is weak, so it's acceptable only as 4d uses it: on loopback, behind an authenticated tunnel.
+
+**Recording.** Usual when vendors or third-party technicians connect, and often required by security teams; tools like BeyondTrust record the session themselves. Retention is the customer's policy, often matched to log retention (PCI DSS keeps audit logs 12 months, 3 immediately available; it sets no rule for video).
+
+**Sign-in.** Usually single sign-on through the customer's identity provider (Entra ID, Okta and similar) with its multi-factor check, and role-based access by store. A tool's own authenticator codes, as in 4d, are less common in large companies. PCI DSS v4.0 requires multi-factor sign-in for all remote access into the payment environment (8.4.3); either way meets it if enforced.
+
+**Other common controls.** Vendor access switched on only when needed, then monitored (PCI DSS 8.2.7); idle timeouts; a notice on the kiosk screen during a session; the kiosk out of service or payment screens masked while connected. 4d already pauses payments, limits time and keeps an audit record.
+
+**What this means for StackLens.**
+1. **Ask Q12 first:** which remote tool the customer's kiosks already use. If they have one, open it from the StackLens incident (D10's alternative), with StackLens adding the incident context, the payment pause and the audit record. Q14 then mostly goes away.
+2. **If they have none,** a commercial remote-support product is usually cheaper and easier to get through a security review than building and running our own RDP gateway.
+3. **Keep 4d's brokered VNC for the POC and demos.** For production it would need session recording and sign-in through the customer's identity provider; RDP shadowing (a Guacamole gateway, a Guacamole viewer, group policy on the image) only if Q14 requires it.
