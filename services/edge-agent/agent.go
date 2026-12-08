@@ -228,18 +228,7 @@ func (a *Agent) tick(ctx context.Context) {
 	if t.Extra == nil {
 		t.Extra = map[string]any{}
 	}
-	if a.payment != nil {
-		state, lock := paymentTelemetry(ctx, a.payment, ownerTag(a.id))
-		// A lock the agent journalled but couldn't confirm or release keeps the kiosk out of service
-		// until Return to service, even if the payment source no longer shows it (plan §5 rule 17).
-		if lock != "stacklens" {
-			if out, _ := a.buf.OutstandingLocks(0); len(out) > 0 {
-				lock = "unknown"
-			}
-		}
-		t.PaymentState = ptr(state)
-		t.Extra["payment_lock"] = lock
-	}
+	a.addPaymentTelemetry(ctx, &t)
 	if len(cfg.Printers) > 0 {
 		if jobs, ok := printJobs(ctx, cfg.Printers[0]); ok {
 			t.Extra["print_jobs"] = a.trackJobs(jobs)
@@ -260,6 +249,31 @@ func (a *Agent) tick(ctx context.Context) {
 		log.Printf("buffer: %v", err)
 	}
 	a.triggerSend()
+}
+
+// addPaymentTelemetry reports the payment state and the maintenance lock as the agent sees them.
+func (a *Agent) addPaymentTelemetry(ctx context.Context, t *Telemetry) {
+	// A lock the agent journalled but couldn't confirm or release keeps the kiosk out of service
+	// until Return to service, even if the payment source no longer shows it (plan §5 rule 17).
+	journalled := false
+	if out, _ := a.buf.OutstandingLocks(0); len(out) > 0 {
+		journalled = true
+	}
+	if a.payment == nil {
+		// No payment source in agent.json: say so, so the server can clear a lock state it can no
+		// longer confirm. A journalled lock is still reported: it may be held where it was taken.
+		t.Extra["payment_source"] = "none"
+		if journalled {
+			t.Extra["payment_lock"] = "unknown"
+		}
+		return
+	}
+	state, lock := paymentTelemetry(ctx, a.payment, ownerTag(a.id))
+	if lock != "stacklens" && journalled {
+		lock = "unknown"
+	}
+	t.PaymentState = ptr(state)
+	t.Extra["payment_lock"] = lock
 }
 
 // trackJobs reports how many jobs are queued and how long the oldest has been waiting. Age is

@@ -755,6 +755,27 @@ async function handleReturnResult(client: PoolClient, kioskId: number, st: any, 
 }
 
 /**
+ * The agent reports no payment source and no journalled lock. A lock state of "unknown" can then
+ * no longer be confirmed or released from StackLens (Return to service needs a payment source), so
+ * it's cleared, with any out-of-service incident it holds open. "stacklens" (a lock the agent read
+ * back as held) is left alone: it stays held where it was taken until a payment source is set up.
+ */
+export async function clearUnconfirmableLock(client: PoolClient, kioskId: number, at: string) {
+  const r = await client.query(
+    `UPDATE kiosks SET lock_state = 'none', lock_checked_at = $2, payment_state = NULL, payment_state_source = NULL, payment_state_at = NULL
+      WHERE id = $1 AND lock_state = 'unknown' RETURNING id`,
+    [kioskId, at],
+  );
+  if (r.rowCount !== 1) return false;
+  const oos = await findActiveKioskIncident(client, kioskId, EVENT_RULES.outOfService.type);
+  if (oos) {
+    await addTimeline(client, oos.id, "lock_cleared_no_payment_source", { lock_state_before: "unknown" });
+    await resolveIncident(client, oos.id, "the kiosk has no payment source and no journalled lock");
+  }
+  return true;
+}
+
+/**
  * The agent found a StackLens lock when it started (plan §3 "Lock ownership survives an agent
  * crash"). The kiosk stays out of service and the incident escalates; only Return to service
  * releases it.

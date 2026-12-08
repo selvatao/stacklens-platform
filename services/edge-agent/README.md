@@ -88,7 +88,10 @@ Values here override the server's monitoring profile.
   source. Each sample reports the payment state (`idle`, `in_progress` or `unreachable`) and who holds
   the maintenance lock (`none`, `stacklens`, `other` or `unknown`). In the POC the source is the mock
   payment service (`services/mock-payment`); the customer's terminal or backend gets its own adapter
-  later, behind the same interface (`payment.go`).
+  later, behind the same interface (`payment.go`). Without a `payment` section, each sample says
+  `extra.payment_source: "none"` instead, plus `payment_lock: "unknown"` while the journal still has a
+  lock that may be held (0.5.1+). StackLens then clears a lock state of `unknown` it can no longer
+  confirm, so the kiosk doesn't stay out of service; a lock read back as held stays held.
 
 - **Recovery:** the local allow-list. Without a `recovery` section the agent refuses every command.
   See **Recovery** below.
@@ -209,7 +212,9 @@ agent takes the maintenance lock, confirms payments are idle and calls `begin`, 
 then connects to the target and opens an outbound tunnel to StackLens's relay, and copies bytes both
 ways until either side closes or the time limit passes (at most 120 minutes; the server sets it with
 `STACKLENS_REMOTE_DESKTOP_MINUTES`). Nothing listens on the store network. Afterwards it checks the
-kiosk's health and releases the lock only if that passes.
+kiosk's health and releases the lock only if that passes. A kiosk with no `payment` section has no
+payments to protect: from 0.5.1 the session skips the lock and payment check and goes straight to
+`begin`, and the incident timeline says no payment lock was taken.
 
 ## Keys, limits and restarts (phase 4 hardening)
 

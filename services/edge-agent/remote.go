@@ -91,28 +91,31 @@ func (a *Agent) remoteSession(ctx context.Context, cmd *Command, local LocalConf
 		done("skipped", "kiosk_out_of_service", "precheck")
 		return
 	}
-	if a.payment == nil {
-		done("skipped", "payment_source_not_configured", "lock")
-		return
-	}
-
-	// Lock, payment check, begin: the same order as a recovery (plan §3).
+	// Lock, payment check, begin: the same order as a recovery (plan §3). A kiosk with no payment
+	// source has no payments to protect and no lock to take: the session goes straight to begin.
 	tag := ownerTag(a.id)
-	lr, reason := a.takeLock(ctx, cmd.CommandID, tag)
-	res.Lock = lr
-	if reason != "" {
-		done("skipped", reason, "lock")
-		return
+	release := func() bool { return true }
+	body := map[string]any{}
+	if a.payment != nil {
+		lr, reason := a.takeLock(ctx, cmd.CommandID, tag)
+		res.Lock = lr
+		if reason != "" {
+			done("skipped", reason, "lock")
+			return
+		}
+		release = func() bool { return a.release(ctx, cmd.CommandID, tag, res.Lock) }
+		pc, reason := a.paymentCheck(ctx)
+		res.PaymentCheck = pc
+		if reason != "" {
+			release()
+			done("skipped", reason, "payment_check")
+			return
+		}
+		body = map[string]any{"payment_check": res.PaymentCheck,
+			"lock": map[string]any{"request_id": res.Lock.RequestID, "state": "held", "acquired_at": res.Lock.AcquiredAt}}
+	} else {
+		log.Printf("command %d: no payment source on this kiosk; remote session without the maintenance lock", cmd.CommandID)
 	}
-	pc, reason := a.paymentCheck(ctx)
-	res.PaymentCheck = pc
-	if reason != "" {
-		a.release(ctx, cmd.CommandID, tag, res.Lock)
-		done("skipped", reason, "payment_check")
-		return
-	}
-	body := map[string]any{"payment_check": res.PaymentCheck,
-		"lock": map[string]any{"request_id": res.Lock.RequestID, "state": "held", "acquired_at": res.Lock.AcquiredAt}}
 	started := time.Now()
 	bctx, cancel := context.WithTimeout(ctx, goWindow-time.Second)
 	br, err := a.client.Begin(bctx, cmd.CommandID, body)
@@ -127,7 +130,7 @@ func (a *Agent) remoteSession(ctx context.Context, cmd *Command, local LocalConf
 		noGo = "go_window_expired"
 	}
 	if noGo != "" {
-		a.release(ctx, cmd.CommandID, tag, res.Lock)
+		release()
 		done("skipped", noGo, "begin")
 		return
 	}
@@ -136,7 +139,7 @@ func (a *Agent) remoteSession(ctx context.Context, cmd *Command, local LocalConf
 	// The screen server on this machine, then the outbound tunnel.
 	target, err := net.DialTimeout("tcp", rd.Target, 5*time.Second)
 	if err != nil {
-		a.release(ctx, cmd.CommandID, tag, res.Lock)
+		release()
 		done("failed", "target_unreachable: "+rd.Target, "connect")
 		return
 	}
@@ -145,7 +148,7 @@ func (a *Agent) remoteSession(ctx context.Context, cmd *Command, local LocalConf
 	cancel()
 	if err != nil {
 		target.Close()
-		a.release(ctx, cmd.CommandID, tag, res.Lock)
+		release()
 		done("failed", "tunnel_refused: "+err.Error(), "tunnel")
 		return
 	}
@@ -201,7 +204,7 @@ func (a *Agent) remoteSession(ctx context.Context, cmd *Command, local LocalConf
 		done("failed", "validation_failed", "validation") // stays locked: Return to service
 		return
 	}
-	if !a.release(ctx, cmd.CommandID, tag, res.Lock) {
+	if !release() {
 		done("failed", "lock_release_unconfirmed", "release")
 		return
 	}

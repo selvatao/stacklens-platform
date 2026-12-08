@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "../database/db.js";
+import { clearUnconfirmableLock } from "./recovery/recovery-engine.js";
 import { commandPublicKey } from "./recovery/signing.js";
 import { redactDeep } from "./redact.js";
 
@@ -405,6 +406,13 @@ export async function ingest(
                 WHERE id = $1`,
               [kioskId, item.payment_state, item.observed_at, lock],
             );
+          } else if (item.extra?.payment_source === "none") {
+            // No payment source on the kiosk (agent 0.5.1+). A journalled lock still comes as "unknown".
+            if (item.extra?.payment_lock === "unknown") {
+              await client.query(`UPDATE kiosks SET lock_state = 'unknown', lock_checked_at = $2 WHERE id = $1`, [kioskId, item.observed_at]);
+            } else {
+              await clearUnconfirmableLock(client, kioskId, item.observed_at);
+            }
           }
           // What the kiosk app reports about itself (plan §6 phase 4): shown in the support view only.
           const screen = typeof item.extra?.app_screen_state === "string" ? String(item.extra.app_screen_state).slice(0, 32) : null;

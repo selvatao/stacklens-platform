@@ -259,7 +259,7 @@ const TIMELINE_LABEL: Record<string, string> = {
   investigation_finished: "AI investigation finished",
   investigation_stopped: "AI investigation stopped",
   remote_session_requested: "Remote desktop requested",
-  remote_session_started: "Remote desktop connected (payments locked)",
+  remote_session_started: "Remote desktop connected",
   remote_session_ended: "Remote desktop ended",
 };
 
@@ -327,7 +327,8 @@ function describeTimeline(kind: string, d: Record<string, any> | null): string {
   if (kind === "diagnostics_requested") return d.kiosk_online === false ? "kiosk offline" : "";
   if (kind === "brief_attached") return `${d.source === "rules" ? "rules" : d.source}${d.confidence ? `, ${d.confidence} confidence` : ""}${d.dropped_claims ? `, ${d.dropped_claims} uncited claim(s) dropped` : ""}`;
   if (kind === "remote_session_requested") return `#${d.session_id} by ${d.by}: “${d.reason}”`;
-  if (kind === "remote_session_started") return `#${d.session_id}${d.payment ? `, payment ${d.payment}` : ""}`;
+  if (kind === "remote_session_started")
+    return `#${d.session_id}${d.lock_request_id ? ` · payments locked${d.payment ? `, payment ${d.payment}` : ""}` : " · no payment source on the kiosk, so no payment lock"}`;
   if (kind === "remote_session_ended")
     return `#${d.session_id} ${d.status}${d.reason ? `: ${remoteReason(d.reason)}` : ""}${d.health_check === false ? " · health check failed" : d.health_check ? " · health check passed" : ""}`;
   if (kind === "investigation_finished") return d.classification ? `${d.classification}: see AI investigation` : "";
