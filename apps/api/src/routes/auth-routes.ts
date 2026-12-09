@@ -126,14 +126,15 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
             return;
         }
 
-        // TODO: Send email with reset token
-        // For now, return token in response (in production, this should be sent via email)
-        console.log(`Password reset token for user ${result.userId}: ${result.token}`);
+        // TODO: Send email with reset token. Until then the token is only shown in development:
+        // a token in the logs or the response would let anyone who reads them reset the password.
+        const dev = process.env.NODE_ENV === 'development';
+        if (dev) console.log(`Password reset token for user ${result.userId}: ${result.token}`);
 
         res.json({
-            message: 'Password reset token generated',
-            // Remove this in production - token should only be sent via email
-            token: process.env.NODE_ENV === 'development' ? result.token : undefined
+            // The same message whether or not the email exists, so it can't be used to find accounts.
+            message: 'If the email exists, a password reset link has been sent',
+            token: dev ? result.token : undefined
         });
     } catch (error) {
         console.error('Forgot password error:', error);

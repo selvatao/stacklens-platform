@@ -281,8 +281,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/auth/register", async (req, res) => {
     try {
+      // Never log the request body: it holds the password.
       console.log("🔐 Registration attempt:", JSON.stringify({
-        body: req.body,
         hasUsername: !!req.body?.username,
         hasEmail: !!req.body?.email,
         hasPassword: !!req.body?.password
