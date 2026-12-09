@@ -19,6 +19,7 @@ import { startBriefWorker } from "./services/incidents/brief.js";
 import { startBaselineJob } from "./services/incidents/baselines.js";
 import { startInvestigator } from "./services/incidents/investigator.js";
 import { ensureKioskSchema } from "./database/kiosk-schema.js";
+import { bootstrapAdmin } from "./database/bootstrap-admin.js";
 import { startKioskStatusJobs } from "./services/agent-intake.js";
 import enhancedMlRoutes from "./routes/enhanced-ml-training.js";
 import authRoutes from "./routes/auth-routes.js";
@@ -193,6 +194,7 @@ app.use((req: any, res: any, next: any) => {
     await ensureIntegrationSchemaCompatibility();
     await ensureKioskSchema();
     console.log("✅ Database tables initialized");
+    await bootstrapAdmin().catch((e) => console.error("⚠️ [Admin] bootstrap failed:", (e as Error).message));
 
     // Register specific resource routers FIRST
     app.use("/api/auth", authRoutes);

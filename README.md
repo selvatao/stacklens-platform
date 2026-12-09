@@ -36,6 +36,7 @@ knowledge base of equipment manuals and past service tickets.
 - POC plan, status, gates and test cases: `docs/kiosk-self-healing-poc-plan.md` (features beyond the POC in its Appendix A)
 - End-to-end design with diagrams: `docs/kiosk-self-healing-solution.md`
 - Demo with a Windows kiosk: `docs/poc-demo-guide.md`
+- Deploy on Render: `docs/deploy-render.md` (Blueprint in `render.yaml`)
 - Connecting a kiosk app to the agent: `docs/kiosk-app-integration.md`
 - Services: `services/edge-agent` (Go), `services/reference-kiosk`, `services/mock-payment`, `services/fault-kit`
 - Sample manuals, tickets and evaluation questions: `docs/samples/knowledge`

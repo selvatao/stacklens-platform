@@ -1,0 +1,46 @@
+# Render Blueprint for StackLens: one Node web service and one Postgres database.
+# Steps, limits and the one-time database setup: docs/deploy-render.md.
+# Secrets are set in the Render dashboard (sync: false); none are kept in this file.
+
+services:
+  - type: web
+    name: stacklens
+    runtime: node
+    region: singapore
+    # "free" sleeps after 15 min without traffic; "starter" stays up. Run one instance only:
+    # rate limits and the remote desktop relay keep state in memory.
+    plan: free
+    # pnpm 10, the version that wrote pnpm-lock.yaml. Don't set NODE_ENV=production here: the
+    # build needs devDependencies (vite, esbuild); `pnpm start` sets it for the server.
+    buildCommand: corepack enable && corepack prepare pnpm@10.34.9 --activate && pnpm install --frozen-lockfile && pnpm run build:main
+    startCommand: pnpm start
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: stacklens-db
+          property: connectionString
+      - key: DB_POOL_MAX
+        value: "5"
+      # The first admin, created on first start and only while no admin exists.
+      - key: STACKLENS_ADMIN_USERNAME
+        sync: false
+      - key: STACKLENS_ADMIN_EMAIL
+        sync: false
+      - key: STACKLENS_ADMIN_PASSWORD
+        sync: false
+      # The service's own address (https://<name>.onrender.com), used in alert links.
+      - key: STACKLENS_PUBLIC_URL
+        sync: false
+
+databases:
+  - name: stacklens-db
+    region: singapore
+    # "free" is deleted after 30 days; use a paid plan to keep the data.
+    plan: free
+    databaseName: stacklens
+    user: stacklens
+    postgresMajorVersion: "15"
