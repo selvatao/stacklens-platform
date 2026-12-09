@@ -49,14 +49,17 @@ database, push them once from your own machine:
 2. From the repository root:
 
    ```bash
-   DATABASE_URL="<external database url>" pnpm exec drizzle-kit push --force
+   DATABASE_URL="<external database url>?sslmode=require" pnpm exec drizzle-kit push --force
    ```
+
+   Render's external connections need TLS, hence `?sslmode=require` at the end of the URL.
 
    `--force` approves every statement without asking. That's safe only on an **empty** database:
    never run it against a database that has data, because it also approves dropping columns and
    tables that aren't in the schema.
-3. In Render, open the web service and choose **Manual Deploy → Restart service** (or deploy
-   again). On start, StackLens adds the kiosk tables and creates the first admin. Its log shows
+3. In Render, open the web service and choose **Manual Deploy → Deploy latest commit**. (Without
+   the tables the first deploy times out with "no open ports detected", so there's no running
+   service to restart.) On start, StackLens adds the kiosk tables and creates the first admin. Its log shows
    `✅ Database tables initialized` and `👤 [Admin] Created the first admin`.
 
 ## 3. Check it
