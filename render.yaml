@@ -13,7 +13,9 @@ services:
     # pnpm 10, the version that wrote pnpm-lock.yaml. Don't set NODE_ENV=production here: the
     # build needs devDependencies (vite, esbuild); `pnpm start` sets it for the server.
     buildCommand: corepack enable && corepack prepare pnpm@10.34.9 --activate && pnpm install --frozen-lockfile && pnpm run build:main
-    startCommand: pnpm start
+    # Run the built server with node, not `pnpm start`: at start-up corepack fetches the newest
+    # pnpm, which reinstalls every dependency inside the instance and runs out of memory.
+    startCommand: NODE_ENV=production node dist/index.js
     healthCheckPath: /health
     autoDeploy: false
     envVars:
