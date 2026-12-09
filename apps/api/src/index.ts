@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import multer from "multer";
 import { z } from "zod";
 import { registerRoutes } from "./routes/main-routes.js";
+import { bootstrapAdmin } from "./database/bootstrap-admin.js";
 import enhancedMlRoutes from "./routes/enhanced-ml-training.js";
 import authRoutes from "./routes/auth-routes.js";
 import jiraRoutes from "./routes/jira-routes.js";
@@ -173,6 +174,7 @@ app.use((req: any, res: any, next: any) => {
     console.log("🔄 Starting server initialization...");
     await ensureIntegrationSchemaCompatibility();
     console.log("✅ Database tables initialized");
+    await bootstrapAdmin().catch((e) => console.error("⚠️ [Admin] bootstrap failed:", (e as Error).message));
 
     // Register specific resource routers FIRST
     app.use("/api/auth", authRoutes);

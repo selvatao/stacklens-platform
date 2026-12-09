@@ -27,3 +27,5 @@ docker compose up -d python-ai
 ```
 
 See `PLAN.md` for what was included and what was intentionally left out.
+
+Deploy on Render: `docs/deploy-render.md` (Blueprint in `render.yaml`).
