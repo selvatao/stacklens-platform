@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AlertTriangle, PauseCircle, Siren, Wrench } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Activity, AlertTriangle, Monitor, PauseCircle, Siren, Sparkles, Wrench } from "lucide-react";
 import AdaptiveLayout from "@/components/adaptive-layout";
+import { ProvenancePill } from "@/components/ai-provenance";
 import { useToast } from "@/hooks/use-toast";
 import { authenticatedRequest, authManager } from "@/lib/auth";
 import {
@@ -440,7 +441,7 @@ function RecoverySection({ executions, isAdmin }: { executions: RecoveryExecutio
                 {x.status.replace(/_/g, " ")}
               </Badge>
               <span className="font-medium">{x.kind === "return_to_service" ? "Return to service" : x.playbook}</span>
-              {x.kind === "proposal" && <Badge variant="outline" className="text-xs">proposed by the AI investigator</Badge>}
+              {x.kind === "proposal" && <ProvenancePill kind="ai" label="Proposed by AI" className="align-middle" />}
               {x.attempt ? <span className="text-xs text-muted-foreground">attempt {x.attempt}</span> : null}
             </div>
             {x.kind === "proposal" && x.evidence?.reason && <p className="mt-1 text-sm">{String(x.evidence.reason)}</p>}
@@ -479,6 +480,26 @@ function RecoverySection({ executions, isAdmin }: { executions: RecoveryExecutio
   );
 }
 
+/** Timeline entries written by an AI model, shown in violet. */
+const AI_TIMELINE = new Set(["investigation_started", "investigation_finished", "investigation_stopped", "proposal_made", "proposal_dry_run"]);
+const TIMELINE_DOT: Record<string, string> = {
+  opened: "bg-red-500",
+  escalated: "bg-red-500",
+  resolved: "bg-emerald-500",
+  returned_to_service: "bg-emerald-500",
+  approved: "bg-sky-500",
+  command_sent: "bg-sky-500",
+  command_result: "bg-sky-500",
+};
+
+function evidenceValue(v: unknown): string {
+  if (v === null || v === undefined) return "–";
+  if (Array.isArray(v)) return v.length ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : String(x))).join(", ") : "none";
+  if (typeof v === "object") return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k.replace(/_/g, " ")}: ${typeof x === "object" ? JSON.stringify(x) : String(x)}`).join(" · ");
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  return String(v);
+}
+
 function IncidentSheet({ id, onClose }: { id: number | null; onClose: () => void }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -500,6 +521,9 @@ function IncidentSheet({ id, onClose }: { id: number | null; onClose: () => void
     },
     onError: (e: Error) => toast({ title: "Couldn't release hold", description: e.message, variant: "destructive" }),
   });
+
+  const [tab, setTab] = useState("summary");
+  useEffect(() => setTab("summary"), [id]);
 
   const inc = data?.incident;
   const evidence = inc?.details
@@ -550,116 +574,136 @@ function IncidentSheet({ id, onClose }: { id: number | null; onClose: () => void
               </div>
             )}
 
-            <BriefSection incidentId={inc.id} brief={inc.brief} status={inc.brief_status} legacyRca={inc.rca} resolved={!!inc.resolved_at} myRating={inc.my_brief_rating} />
+            <Tabs value={tab} onValueChange={setTab}>
+              <TabsList className="grid w-full grid-cols-3">
+                <TabsTrigger value="summary" className="gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-300" /> Summary
+                </TabsTrigger>
+                <TabsTrigger value="kiosk" className="gap-1.5">
+                  <Monitor className="h-3.5 w-3.5" /> {inc.scope === "store" ? "Store" : "Kiosk"}
+                </TabsTrigger>
+                <TabsTrigger value="activity" className="gap-1.5">
+                  <Activity className="h-3.5 w-3.5" /> Activity
+                  <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums text-muted-foreground">{data!.timeline.length}</span>
+                </TabsTrigger>
+              </TabsList>
 
-            <InvestigationSection incidentId={inc.id} data={data!.investigations} resolved={!!inc.resolved_at} />
+              <TabsContent value="summary" className="mt-4 space-y-5">
+                <BriefSection incidentId={inc.id} brief={inc.brief} status={inc.brief_status} legacyRca={inc.rca} resolved={!!inc.resolved_at} myRating={inc.my_brief_rating} />
+                <InvestigationSection incidentId={inc.id} data={data!.investigations} resolved={!!inc.resolved_at} />
+                {(data!.recovery ?? []).length > 0 && <RecoverySection executions={data!.recovery} isAdmin={isAdmin} />}
+                <OutcomeSection
+                  incidentId={inc.id}
+                  recorded={{ confirmed_cause: inc.confirmed_cause, action_taken: inc.action_taken, outcome: inc.outcome, outcome_at: inc.outcome_at, outcome_by: inc.outcome_by }}
+                />
+                {inc.hold_released_at && (
+                  <p className="text-sm text-muted-foreground">
+                    Hold released by {inc.hold_released_by ?? "an operator"} at {new Date(inc.hold_released_at).toLocaleString()}.
+                  </p>
+                )}
+              </TabsContent>
 
-            <SupportSection incidentId={inc.id} support={data!.support} resolved={!!inc.resolved_at} />
+              <TabsContent value="kiosk" className="mt-4 space-y-5">
+                <SupportSection incidentId={inc.id} support={data!.support} resolved={!!inc.resolved_at} />
 
-            {inc.scope !== "store" && (
-              <RemoteDesktopSection incidentId={inc.id} kioskNumber={inc.kiosk_number} resolved={!!inc.resolved_at} sessions={data!.remote_sessions} />
-            )}
+                {inc.scope !== "store" && (
+                  <RemoteDesktopSection incidentId={inc.id} kioskNumber={inc.kiosk_number} resolved={!!inc.resolved_at} sessions={data!.remote_sessions} />
+                )}
 
-            {(data!.recovery ?? []).length > 0 && <RecoverySection executions={data!.recovery} isAdmin={isAdmin} />}
+                {(inc.details?.recent_lines?.length ?? 0) > 0 && (
+                  <section>
+                    <h3 className="mb-2 text-sm font-semibold">Latest app errors ({inc.event_count})</h3>
+                    <ul className="space-y-1 rounded-md bg-muted p-2 font-mono text-xs">
+                      {(inc.details!.recent_lines as string[]).map((l, idx) => (
+                        <li key={idx} className="break-words">{l}</li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
 
-            <OutcomeSection
-              incidentId={inc.id}
-              recorded={{ confirmed_cause: inc.confirmed_cause, action_taken: inc.action_taken, outcome: inc.outcome, outcome_at: inc.outcome_at, outcome_by: inc.outcome_by }}
-            />
+                {evidence.length > 0 && (
+                  <section>
+                    <h3 className="mb-2 text-sm font-semibold">What the rule saw</h3>
+                    <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 rounded-md border p-3 text-sm">
+                      {evidence.map(([k, v]) => (
+                        <div key={k} className="contents">
+                          <dt className="text-muted-foreground">{k.replace(/_/g, " ")}</dt>
+                          <dd className="break-words">{evidenceValue(v)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                )}
 
-            {inc.hold_released_at && (
-              <p className="text-sm text-muted-foreground">
-                Hold released by {inc.hold_released_by ?? "an operator"} at {new Date(inc.hold_released_at).toLocaleString()}.
-              </p>
-            )}
+                {data!.children.length > 0 && (
+                  <section>
+                    <h3 className="mb-2 text-sm font-semibold">Kiosk incidents in this store incident</h3>
+                    <ul className="space-y-1 text-sm">
+                      {data!.children.map((c) => (
+                        <li key={c.id} className="flex items-center justify-between gap-2">
+                          <span>{c.title}</span>
+                          <Badge variant={c.resolved_at ? "outline" : "secondary"}>{c.resolved_at ? "resolved" : c.status}</Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+              </TabsContent>
 
-            {(inc.details?.recent_lines?.length ?? 0) > 0 && (
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">Latest app errors ({inc.event_count})</h3>
-                <ul className="space-y-1 rounded bg-muted p-2 font-mono text-xs">
-                  {(inc.details!.recent_lines as string[]).map((l, idx) => (
-                    <li key={idx} className="break-words">{l}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
+              <TabsContent value="activity" className="mt-4 space-y-5">
+                <section>
+                  <h3 className="mb-2 text-sm font-semibold">Timeline</h3>
+                  <ol className="relative ml-2 space-y-2 border-l pl-4 text-sm">
+                    {data!.timeline.map((t, idx) => {
+                      const desc = describeTimeline(t.kind, t.detail);
+                      const ai = AI_TIMELINE.has(t.kind) || (t.kind === "brief_attached" && t.detail?.source && t.detail.source !== "rules");
+                      return (
+                        <li key={idx} className="relative">
+                          <span className={`absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-background ${ai ? "bg-violet-500" : TIMELINE_DOT[t.kind] ?? "bg-slate-400"}`} />
+                          <span className="mr-2 tabular-nums text-xs text-muted-foreground">{new Date(t.at).toLocaleTimeString()}</span>
+                          <span className={ai ? "text-violet-700 dark:text-violet-300" : ""}>{TIMELINE_LABEL[t.kind] ?? t.kind}</span>
+                          {desc && <span className="text-muted-foreground"> · {desc}</span>}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </section>
 
-            {evidence.length > 0 && (
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">Evidence</h3>
-                <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1 text-sm">
-                  {evidence.map(([k, v]) => (
-                    <div key={k} className="contents">
-                      <dt className="text-muted-foreground">{k.replace(/_/g, " ")}</dt>
-                      <dd className="break-words">{typeof v === "object" ? JSON.stringify(v) : String(v)}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
-
-            {data!.children.length > 0 && (
-              <section>
-                <h3 className="mb-2 text-sm font-semibold">Kiosk incidents in this store incident</h3>
-                <ul className="space-y-1 text-sm">
-                  {data!.children.map((c) => (
-                    <li key={c.id} className="flex items-center justify-between gap-2">
-                      <span>{c.title}</span>
-                      <Badge variant={c.resolved_at ? "outline" : "secondary"}>{c.resolved_at ? "resolved" : c.status}</Badge>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            <section>
-              <h3 className="mb-2 text-sm font-semibold">Notifications</h3>
-              {data!.notifications.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  {inc.parent_incident_id ? "None: the store incident alerted once for all kiosks." : inc.alerted_at ? "No channel configured." : "None sent."}
-                </p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Channel</TableHead>
-                      <TableHead>Type</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Tries</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data!.notifications.map((n, idx) => (
-                      <TableRow key={idx}>
-                        <TableCell>{CHANNEL_LABEL[n.channel] ?? n.channel}</TableCell>
-                        <TableCell>{n.notification_type}</TableCell>
-                        <TableCell>
-                          {n.status}
-                          {n.provider_ref && n.provider_ref !== "webhook" && <span className="text-xs text-muted-foreground"> · {n.provider_ref}</span>}
-                          {n.last_error && n.status !== "delivered" && <div className="text-xs text-red-600">{n.last_error}</div>}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{n.attempts}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </section>
-
-            <section>
-              <h3 className="mb-2 text-sm font-semibold">Timeline</h3>
-              <ol className="space-y-1 text-sm">
-                {data!.timeline.map((t, idx) => (
-                  <li key={idx} className="flex gap-3">
-                    <span className="w-24 shrink-0 tabular-nums text-muted-foreground">{new Date(t.at).toLocaleTimeString()}</span>
-                    <span>
-                      {TIMELINE_LABEL[t.kind] ?? t.kind}
-                      {describeTimeline(t.kind, t.detail) && <span className="text-muted-foreground"> · {describeTimeline(t.kind, t.detail)}</span>}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </section>
+                <section>
+                  <h3 className="mb-2 text-sm font-semibold">Notifications</h3>
+                  {data!.notifications.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      {inc.parent_incident_id ? "None: the store incident alerted once for all kiosks." : inc.alerted_at ? "No channel configured." : "None sent."}
+                    </p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Channel</TableHead>
+                          <TableHead>Type</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Tries</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {data!.notifications.map((n, idx) => (
+                          <TableRow key={idx}>
+                            <TableCell>{CHANNEL_LABEL[n.channel] ?? n.channel}</TableCell>
+                            <TableCell>{n.notification_type}</TableCell>
+                            <TableCell>
+                              {n.status}
+                              {n.provider_ref && n.provider_ref !== "webhook" && <span className="text-xs text-muted-foreground"> · {n.provider_ref}</span>}
+                              {n.last_error && n.status !== "delivered" && <div className="text-xs text-red-600">{n.last_error}</div>}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">{n.attempts}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </section>
+              </TabsContent>
+            </Tabs>
           </div>
         )}
       </SheetContent>
@@ -712,8 +756,8 @@ function ApprovalsInbox({ onOpen }: { onOpen: (id: number) => void }) {
                 </div>
                 <p className="text-sm text-muted-foreground">
                   {a.playbook} · store {a.store_number ?? "–"} · asked {new Date(a.requested_at).toLocaleTimeString()}
-                  {a.kind === "proposal" ? " · proposed by the AI investigator" : ""}
                 </p>
+                {a.kind === "proposal" && <ProvenancePill kind="ai" label="Proposed by the AI investigator" className="w-fit" />}
                 {a.kind === "proposal" && a.context?.reason && <p className="text-sm">{String(a.context.reason)}</p>}
               </div>
               {isAdmin ? <ApprovalActions approval={a} /> : <span className="text-sm text-muted-foreground">An admin must approve</span>}

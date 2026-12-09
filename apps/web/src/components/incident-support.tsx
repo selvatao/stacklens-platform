@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ChevronDown, Compass, FileText, RefreshCw, Search, Stethoscope } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { Eyebrow, InsightCard, ProvenancePill } from "@/components/ai-provenance";
 import { authManager, authenticatedRequest } from "@/lib/auth";
 
 // Remote support on the incident (kiosk self-healing POC, plan §6 phase 4): the AI incident brief,
@@ -170,7 +171,9 @@ export function BriefSection({ incidentId, brief, status, legacyRca, resolved, m
         {legacyRca?.rootCause ? (
           <div className="space-y-1 text-sm">
             <p>{legacyRca.rootCause}</p>
-            <p className="text-xs text-muted-foreground">AI suggestion from before incident briefs (source {legacyRca.source}); advisory only.</p>
+            <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <ProvenancePill kind="ai" model={legacyRca.source} /> From before incident briefs; advisory only.
+            </p>
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">{working ? "Gathering evidence…" : status === "failed" ? "Couldn't build a brief." : resolved ? "No brief: the incident resolved first." : "Not built yet."}</p>
@@ -179,42 +182,69 @@ export function BriefSection({ incidentId, brief, status, legacyRca, resolved, m
     );
   }
 
+  const ai = brief.source !== "rules";
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold">
-          <Compass className="h-4 w-4" /> Incident brief
-          <span className="font-normal text-muted-foreground">· advisory</span>
-        </h3>
-        {!resolved && (
-          <Button size="sm" variant="ghost" disabled={regenerate.isPending || working} onClick={() => regenerate.mutate()}>
+    <InsightCard
+      kind={ai ? "ai" : "rules"}
+      model={ai ? brief.source : null}
+      icon={<Compass className="h-4 w-4" />}
+      title="Incident brief"
+      subtitle={`advisory · ${ago(brief.generated_at)}`}
+      actions={
+        !resolved && (
+          <Button size="sm" variant="ghost" className="h-7" disabled={regenerate.isPending || working} onClick={() => regenerate.mutate()}>
             <RefreshCw className={`mr-1 h-3.5 w-3.5 ${working ? "animate-spin" : ""}`} /> {working ? "Updating" : "Rebuild"}
           </Button>
-        )}
-      </div>
-
+        )
+      }
+      footer={
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            {ai ? `Written by ${brief.source} from the evidence below` : "Built by StackLens rules from the evidence below"}
+            {brief.runbook ? `, with runbook "${brief.runbook.title}" v${brief.runbook.version}` : ""}.
+            {brief.dropped_claims > 0 && ` ${brief.dropped_claims} claim(s) without evidence were left out.`}
+            {brief.ai_error && ` The AI rewrite failed (${brief.ai_error}), so this is the rules version.`} It never starts, approves or blocks an action.
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="mr-1 text-muted-foreground">Was this brief useful?</span>
+            {Object.entries(RATING_LABEL).map(([k, label]) => (
+              <Button
+                key={k}
+                size="sm"
+                variant={myRating === k ? "default" : "outline"}
+                className="h-7 bg-background px-2 text-xs"
+                disabled={rate.isPending}
+                onClick={() => rate.mutate(k)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      }
+    >
       {brief.thin_evidence && (
         <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs dark:border-amber-900 dark:bg-amber-950/40">
           Thin evidence: treat the likely cause as a guess and start with the next check.
         </p>
       )}
 
-      <div className="space-y-1 text-sm">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Likely cause</p>
+      <div className="space-y-1">
+        <Eyebrow>Likely cause</Eyebrow>
         {brief.likely_cause ? (
-          <div>
-            <Badge className={`mr-2 border-0 ${CONFIDENCE_STYLE[brief.likely_cause.confidence]}`}>{brief.likely_cause.confidence}</Badge>
+          <p className="text-[15px] font-medium leading-snug">
+            <Badge className={`mr-2 border-0 align-middle ${CONFIDENCE_STYLE[brief.likely_cause.confidence]}`}>{brief.likely_cause.confidence} confidence</Badge>
             {brief.likely_cause.text}
             <Cites ids={brief.likely_cause.evidence} onPick={pick} />
-          </div>
+          </p>
         ) : (
-          <p className="text-muted-foreground">The evidence doesn't point to a cause yet.</p>
+          <p className="text-sm text-muted-foreground">The evidence doesn't point to a cause yet.</p>
         )}
       </div>
 
       {brief.next_check && (
-        <div className="rounded-md border p-3 text-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Next safe check · {WHO_LABEL[brief.next_check.who] ?? brief.next_check.who}</p>
+        <div className="rounded-md border bg-background/80 p-3 text-sm">
+          <Eyebrow>Next safe check · {WHO_LABEL[brief.next_check.who] ?? brief.next_check.who}</Eyebrow>
           <p className="mt-1">
             {brief.next_check.text}
             <Cites ids={brief.next_check.evidence} onPick={pick} />
@@ -222,38 +252,41 @@ export function BriefSection({ incidentId, brief, status, legacyRca, resolved, m
         </div>
       )}
 
-      {brief.alternatives.length > 0 && (
-        <div className="text-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Other possible causes</p>
-          <ul className="mt-1 list-disc space-y-1 pl-5">
-            {brief.alternatives.map((a, i) => (
-              <li key={i}>
-                {a.text}
-                <Cites ids={a.evidence} onPick={pick} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {brief.missing_evidence.length > 0 && (
-        <div className="text-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Missing evidence</p>
-          <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
-            {brief.missing_evidence.map((m, i) => (
-              <li key={i}>{m}</li>
-            ))}
-          </ul>
+      {(brief.alternatives.length > 0 || brief.missing_evidence.length > 0) && (
+        <div className="grid gap-3 text-sm sm:grid-cols-2">
+          {brief.alternatives.length > 0 && (
+            <div>
+              <Eyebrow>Other possible causes</Eyebrow>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {brief.alternatives.map((a, i) => (
+                  <li key={i}>
+                    {a.text}
+                    <Cites ids={a.evidence} onPick={pick} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {brief.missing_evidence.length > 0 && (
+            <div className={brief.alternatives.length > 0 ? "" : "sm:col-span-2"}>
+              <Eyebrow>Missing evidence</Eyebrow>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+                {brief.missing_evidence.map((m, i) => (
+                  <li key={i}>{m}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 
       <Collapsible open={showEvidence} onOpenChange={setShowEvidence}>
-        <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+        <CollapsibleTrigger className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
           <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showEvidence ? "" : "-rotate-90"}`} />
-          Evidence ({brief.evidence.length})
+          Evidence ({brief.evidence.length}) · recorded facts the brief cites
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <ol className="mt-2 space-y-1 text-xs">
+          <ol className="mt-2 space-y-1 rounded-md border bg-background/80 p-2 text-xs">
             {brief.evidence.map((e) => (
               <li
                 key={e.id}
@@ -271,29 +304,7 @@ export function BriefSection({ incidentId, brief, status, legacyRca, resolved, m
           </ol>
         </CollapsibleContent>
       </Collapsible>
-
-      <p className="text-xs text-muted-foreground">
-        {brief.source === "rules" ? "Built by StackLens rules from the evidence above" : `Written by ${brief.source} from the evidence above`}
-        {brief.runbook ? `, with runbook "${brief.runbook.title}" v${brief.runbook.version}` : ""} · {ago(brief.generated_at)}.
-        {brief.dropped_claims > 0 && ` ${brief.dropped_claims} claim(s) without evidence were left out.`}
-        {brief.ai_error && ` The AI rewrite failed (${brief.ai_error}), so this is the rules version.`} It never starts, approves or blocks an action.
-      </p>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-muted-foreground">Was this brief useful?</span>
-        {Object.entries(RATING_LABEL).map(([k, label]) => (
-          <Button
-            key={k}
-            size="sm"
-            variant={myRating === k ? "default" : "outline"}
-            className="h-7 px-2 text-xs"
-            disabled={rate.isPending}
-            onClick={() => rate.mutate(k)}
-          >
-            {label}
-          </Button>
-        ))}
-      </div>
-    </section>
+    </InsightCard>
   );
 }
 
@@ -676,10 +687,11 @@ interface CloseoutDraftRun {
 function CloseoutDraftNote({ draft }: { draft: CloseoutDraftRun }) {
   const cited = new Set([...draft.draft.confirmed_cause.evidence, ...draft.draft.action_taken.evidence]);
   return (
-    <div className="space-y-1 rounded-md border border-dashed p-2 text-xs">
+    <div className={`space-y-1 rounded-md border border-dashed p-2 text-xs ${draft.source === "claude" ? "border-violet-300 bg-violet-50/60 dark:border-violet-800 dark:bg-violet-950/30" : ""}`}>
       <p>
         <Badge variant="secondary" className="mr-1">draft</Badge>
-        Filled in {draft.source === "claude" ? `by Claude (${draft.model ?? "AI"})` : "by rules"} from this incident's record. Check and edit it, then save: saving
+        <ProvenancePill kind={draft.source === "claude" ? "ai" : "rules"} model={draft.source === "claude" ? draft.model : null} className="mr-1 align-middle" />
+        Filled in {draft.source === "claude" ? "by Claude" : "by rules"} from this incident's record. Check and edit it, then save: saving
         approves it.
         {draft.error ? <span className="text-muted-foreground"> The AI draft failed ({draft.error}); these are the rules' suggestions.</span> : null}
       </p>
@@ -936,18 +948,20 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
   };
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold">
-          <Search className="h-4 w-4" /> AI investigation
-          <span className="font-normal text-muted-foreground">· read-only{proposal ? ", proposes" : ""}</span>
-        </h3>
-        {!resolved && (
-          <Button size="sm" variant="outline" disabled={!data.state.enabled || !!busy || start.isPending} title={offReason || undefined} onClick={() => start.mutate()}>
+    <InsightCard
+      kind="ai"
+      model={run?.model}
+      icon={<Search className="h-4 w-4" />}
+      title="AI investigation"
+      subtitle={`read-only${proposal ? ", proposes" : ""}`}
+      actions={
+        !resolved && (
+          <Button size="sm" variant="outline" className="h-7 bg-background" disabled={!data.state.enabled || !!busy || start.isPending} title={offReason || undefined} onClick={() => start.mutate()}>
             <Search className={`mr-1 h-3.5 w-3.5 ${busy ? "animate-pulse" : ""}`} /> {busy ? "Investigating…" : "Investigate"}
           </Button>
-        )}
-      </div>
+        )
+      }
+    >
       {!data.state.enabled && <p className="text-xs text-muted-foreground">The investigator is off ({offReason}).</p>}
       {run && (
         <p className="text-xs text-muted-foreground">
@@ -956,7 +970,6 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
           {" · "}
           {run.tool_calls} of 12 tool calls · {(run.input_tokens + run.output_tokens).toLocaleString()} tokens
           {run.finished_at && run.started_at ? ` · ${Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000)} s` : ""}
-          {run.model ? ` · ${run.model}` : ""}
         </p>
       )}
       {run && ["failed", "stopped"].includes(run.status) && (
@@ -968,17 +981,20 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
       {f && (
         <div className="space-y-2 text-sm">
           {f.conclusion ? (
-            <div>
-              <Badge className={`mr-2 border-0 ${f.classification === "L1" ? "bg-sky-600 text-white" : "bg-purple-600 text-white"}`}>{f.classification}</Badge>
-              <Badge className={`mr-2 border-0 ${CONFIDENCE_STYLE[f.conclusion.confidence] ?? CONFIDENCE_STYLE.low}`}>{f.conclusion.confidence}</Badge>
-              {f.conclusion.text}
-              <StepCites steps={f.conclusion.steps} onPick={pick} />
+            <div className="space-y-1">
+              <Eyebrow>Conclusion</Eyebrow>
+              <p className="text-[15px] font-medium leading-snug">
+                <Badge className={`mr-2 border-0 align-middle ${f.classification === "L1" ? "bg-sky-600 text-white" : "bg-purple-600 text-white"}`}>{f.classification}</Badge>
+                <Badge className={`mr-2 border-0 align-middle ${CONFIDENCE_STYLE[f.conclusion.confidence] ?? CONFIDENCE_STYLE.low}`}>{f.conclusion.confidence} confidence</Badge>
+                {f.conclusion.text}
+                <StepCites steps={f.conclusion.steps} onPick={pick} />
+              </p>
             </div>
           ) : (
             <p className="text-muted-foreground">No conclusion backed by evidence.</p>
           )}
           {f.next_step && (
-            <div className="rounded-md border p-3">
+            <div className="rounded-md border bg-background/80 p-3">
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Suggested next step · {WHO_TEXT[f.next_step.who] ?? f.next_step.who}</p>
               <p className="mt-1">
                 {f.next_step.text}
@@ -1047,7 +1063,7 @@ export function InvestigationSection({ incidentId, data, resolved }: { incidentI
           </CollapsibleContent>
         </Collapsible>
       )}
-    </section>
+    </InsightCard>
   );
 }
 
