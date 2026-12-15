@@ -1,6 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { LLMProvider, AISuggestion } from "./types";
 
+// Override with ANTHROPIC_MODEL, e.g. claude-haiku-5-5 for lower cost on busy installs.
+const DEFAULT_MODEL = "claude-opus-5-5";
+
 export class AnthropicProvider implements LLMProvider {
     name = "anthropic";
     private client: Anthropic | null = null;
@@ -24,12 +27,11 @@ export class AnthropicProvider implements LLMProvider {
             const message = await this.client.messages.create({
                 max_tokens: 1024,
                 messages: [{ role: "user", content: prompt }],
-                model: "claude-3-opus-20240229",
+                model: process.env.ANTHROPIC_MODEL || DEFAULT_MODEL,
             });
 
-            // Handle ContentBlock which might not be text directly
-            const textBlock = message.content[0];
-            if (textBlock.type !== 'text') {
+            const textBlock = message.content.find((block) => block.type === "text");
+            if (!textBlock || textBlock.type !== "text") {
                 throw new Error("Unexpected response type from Anthropic");
             }
 
