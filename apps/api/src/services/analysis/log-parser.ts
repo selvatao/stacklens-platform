@@ -155,24 +155,16 @@ export class LogParser {
   }
 
   private detectErrorType(line: string): string {
-    const lowerLine = line.toLowerCase();
-
-    if (lowerLine.includes("memory") || lowerLine.includes("heap"))
-      return "Memory";
-    if (
-      lowerLine.includes("sql") ||
-      lowerLine.includes("database") ||
-      lowerLine.includes("connection")
-    )
-      return "Database";
-    if (lowerLine.includes("network") || lowerLine.includes("timeout"))
+    // Whole words only: a plain substring check made "exception", "function", "session" and
+    // "permission" count as IO because they contain "io".
+    const l = line.toLowerCase();
+    if (/\b(out of memory|memory|heap|oom)\b|outofmemory/.test(l)) return "Memory";
+    if (/\b(sql|database|connection|deadlock)\b|sqlexception/.test(l)) return "Database";
+    if (/\b(network|timeout|timed out|socket|dns|econnrefused|econnreset|etimedout|enotfound)\b/.test(l))
       return "Network";
-    if (lowerLine.includes("file") || lowerLine.includes("io")) return "IO";
-    if (lowerLine.includes("auth") || lowerLine.includes("permission"))
-      return "Security";
-    if (lowerLine.includes("null") || lowerLine.includes("undefined"))
-      return "Runtime";
-
+    if (/\b(io|i\/o|file|filesystem|disk|enoent|enospc|eio)\b|ioexception/.test(l)) return "IO";
+    if (/auth|\bpermission|\bforbidden\b|\bunauthori[sz]ed\b|\baccess denied\b/.test(l)) return "Security";
+    if (/\b(null|undefined|typeerror|referenceerror)\b|nullpointer/.test(l)) return "Runtime";
     return "General";
   }
 

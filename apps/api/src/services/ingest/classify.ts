@@ -63,7 +63,11 @@ export function classify(ev: RawEvent, parser: LineParser, minLevel: MinLevel): 
   const severity = candidates.reduce((a, b) => (RANK[b] > RANK[a] ? b : a));
   if (RANK[severity] < THRESHOLD[minLevel]) return null;
 
-  const errorType = special?.[2] ?? parsed?.errorType ?? "General";
+  // A trained pattern decides the type outright. Otherwise judge the type by the error's headline,
+  // so file paths and frames in a stack trace ("file:///var/task/…") don't make every crash "IO".
+  const head = parsed && !parsed.pattern ? headline(text) : undefined;
+  const headType = head && head !== text ? parser.parseLogFile(`ERROR ${head}`, "stream")[0]?.errorType : undefined;
+  const errorType = special?.[2] ?? headType ?? parsed?.errorType ?? "General";
   const message = clip(redact((parsed?.message || text).trim()), MAX_MESSAGE);
   const context = [
     ev.service,
@@ -81,6 +85,42 @@ export function classify(ev: RawEvent, parser: LineParser, minLevel: MinLevel): 
     timestamp: ev.timestamp ?? null,
     fingerprint: fingerprint(ev.service, errorType, message),
   };
+}
+
+/**
+ * The part of an error that says what went wrong, without its stack trace or file paths:
+ * - Lambda's `Invoke Error {"errorType":…,"errorMessage":…}` → `Error: <errorMessage>`
+ * - a multi-line trace → the lines before the first frame (`at …`, `File "…"`, `Traceback`)
+ * URLs and absolute paths are removed from what is left.
+ */
+export function headline(text: string): string {
+  const brace = text.indexOf("{");
+  if (brace >= 0) {
+    try {
+      const o = JSON.parse(text.slice(brace));
+      if (o && typeof o === "object" && (typeof o.errorMessage === "string" || typeof o.errorType === "string")) {
+        return stripPaths(`${o.errorType ?? "Error"}: ${o.errorMessage ?? ""}`);
+      }
+    } catch {
+      // Not a JSON payload; fall through to the text.
+    }
+  }
+  const lines = text.split(/\r?\n/);
+  if (/^\s*Traceback\b/.test(lines[0])) {
+    // Python puts the error itself on the last unindented line.
+    const last = [...lines].reverse().find((l) => l.trim() && !/^\s/.test(l));
+    if (last && !/^\s*Traceback\b/.test(last)) return stripPaths(last);
+  }
+  const frame = lines.findIndex((l, i) => i > 0 && /^\s*(at\s|File\s+"|Traceback\b|\.\.\.\s*\d+\s+more)/.test(l));
+  return stripPaths((frame > 0 ? lines.slice(0, frame) : lines).join(" "));
+}
+
+function stripPaths(s: string): string {
+  return s
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ")
+    .replace(/(?:^|\s)\/(?:[\w.@-]+\/)+[\w.@-]*(?::\d+)*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Same error, different ids/numbers/times → same fingerprint. */
