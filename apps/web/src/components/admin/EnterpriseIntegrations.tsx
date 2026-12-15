@@ -21,7 +21,6 @@ import {
   Trello, 
   RefreshCw, 
   ShieldCheck,
-  ExternalLink,
   Save,
   Play,
   Square,
@@ -33,10 +32,8 @@ import {
   ShoppingCart,
   KeyRound,
   Search,
-  Cable,
   RadioTower,
 } from "lucide-react";
-import { Link } from "wouter";
 import { APICredentialsManager } from "@/components/admin/APICredentialsManager";
 import { POSConnections, usePOSConnections } from "@/components/admin/POSConnections";
 import { LogSources, useLogSources } from "@/components/admin/LogSources";
@@ -219,7 +216,7 @@ export function EnterpriseIntegrations() {
     { tab: "pagerduty", name: "PagerDuty", icon: Bell, ok: !!pdStatus?.configured, detail: pdStatus?.configured ? (pdStatus.hasRestApiKey ? "Alerts and incident sync" : "Alerts only") : "Not configured" },
     { tab: "pos", name: "POS applications", icon: ShoppingCart, ok: activePOS > 0, detail: `${activePOS} of ${posConnections.length} active` },
     { tab: "ai-providers", name: "AI provider keys", icon: KeyRound, ok: activeKeys > 0, detail: `${activeKeys} of ${credentials.length} active` },
-    { tab: "jira", name: "Log watcher", icon: Activity, ok: !!watcherStatus?.isWatching, detail: watcherStatus?.isWatching ? "Watching pos-application.log" : "Idle" },
+    { tab: "log-sources", name: "Local file watcher", icon: Activity, ok: !!watcherStatus?.isWatching, detail: watcherStatus?.isWatching ? "Watching pos-application.log" : "Idle" },
   ];
 
   return (
@@ -259,13 +256,6 @@ export function EnterpriseIntegrations() {
             </div>
           </button>
         ))}
-        <Link href="/integration-sync" className="flex items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50">
-            <Cable className="h-5 w-5 mt-0.5 shrink-0 text-muted-foreground" />
-            <div className="min-w-0">
-              <span className="font-medium text-sm flex items-center gap-1">Training sync <ExternalLink className="h-3 w-3" /></span>
-              <p className="text-xs text-muted-foreground">Import Jira, Confluence, Slack and PagerDuty history</p>
-            </div>
-        </Link>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
@@ -391,38 +381,6 @@ export function EnterpriseIntegrations() {
                       <p className="font-bold text-base">{automationStatus?.ticketsUpdated || 0}</p>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium flex items-center gap-2">
-                    <Activity className="h-4 w-4 text-blue-500" />
-                    Log Watcher
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <Badge variant={watcherStatus?.isWatching ? "default" : "outline"}>
-                      {watcherStatus?.isWatching ? "Watching" : "Idle"}
-                    </Badge>
-                    <div className="flex gap-2">
-                      {!watcherStatus?.isWatching ? (
-                        <Button size="sm" onClick={() => startWatcherMutation.mutate()} disabled={startWatcherMutation.isPending}>
-                          <Play className="h-3 w-3 mr-1" /> Start
-                        </Button>
-                      ) : (
-                        <Button size="sm" variant="destructive" onClick={() => stopWatcherMutation.mutate()} disabled={stopWatcherMutation.isPending}>
-                          <Square className="h-3 w-3 mr-1" /> Stop
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  {watcherStatus?.isWatching && (
-                    <div className="text-xs text-muted-foreground animate-pulse">
-                      Monitoring pos-application.log...
-                    </div>
-                  )}
                 </CardContent>
               </Card>
             </div>
@@ -708,7 +666,38 @@ export function EnterpriseIntegrations() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="log-sources">
+        <TabsContent value="log-sources" className="space-y-4">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-medium flex items-center gap-2">
+                <Activity className="h-4 w-4 text-blue-500" />
+                Local file watcher
+              </CardTitle>
+              <CardDescription>
+                Reads errors from a log file on the StackLens server itself (data/pos-application.log).
+                For logs from AWS, containers or other servers, use the log sources below.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2">
+                <Badge variant={watcherStatus?.isWatching ? "default" : "outline"}>
+                  {watcherStatus?.isWatching ? "Watching" : "Idle"}
+                </Badge>
+                {watcherStatus?.isWatching && (
+                  <span className="text-xs text-muted-foreground">Monitoring pos-application.log</span>
+                )}
+              </div>
+              {!watcherStatus?.isWatching ? (
+                <Button size="sm" onClick={() => startWatcherMutation.mutate()} disabled={startWatcherMutation.isPending}>
+                  <Play className="h-3 w-3 mr-1" /> Start
+                </Button>
+              ) : (
+                <Button size="sm" variant="destructive" onClick={() => stopWatcherMutation.mutate()} disabled={stopWatcherMutation.isPending}>
+                  <Square className="h-3 w-3 mr-1" /> Stop
+                </Button>
+              )}
+            </CardContent>
+          </Card>
           <LogSources />
         </TabsContent>
 
