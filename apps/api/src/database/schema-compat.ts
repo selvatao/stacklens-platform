@@ -219,6 +219,10 @@ const COMPATIBILITY_STATEMENTS = [
       last_error TEXT
     )
   `,
+  // Retention for errors received through /api/ingest/logs: days to keep (0 = keep forever).
+  `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS retention_days INTEGER NOT NULL DEFAULT 30`,
+  `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS errors_expired BIGINT NOT NULL DEFAULT 0`,
+  `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS last_cleanup_at TIMESTAMPTZ`,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

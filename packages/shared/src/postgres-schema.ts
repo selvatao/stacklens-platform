@@ -97,6 +97,10 @@ export const ingestSources = pgTable("ingest_sources", {
     eventsReceived: bigint("events_received", { mode: "number" }).notNull().default(0),
     errorsStored: bigint("errors_stored", { mode: "number" }).notNull().default(0),
     lastError: text("last_error"),
+    /** Days to keep received errors; 0 keeps them forever. */
+    retentionDays: integer("retention_days").notNull().default(30),
+    errorsExpired: bigint("errors_expired", { mode: "number" }).notNull().default(0),
+    lastCleanupAt: timestamp("last_cleanup_at", { withTimezone: true }),
 });
 
 export const analysisHistory = pgTable("analysis_history", {

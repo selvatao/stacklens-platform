@@ -9,12 +9,15 @@ import {
   ingest,
   IngestError,
   listSources,
+  DEFAULT_RETENTION_DAYS,
+  MAX_RETENTION_DAYS,
   MIN_LEVELS,
   recordSourceError,
   rotateToken,
   SOURCE_KINDS,
   updateSource,
 } from "../services/ingest/ingest-service.js";
+import { runRetention } from "../services/ingest/retention.js";
 import { matches, recent, subscribe, type LiveLevel, type LiveLine, type TailFilter } from "../services/ingest/live-tail.js";
 
 /**
@@ -91,9 +94,15 @@ const createBody = z.object({
   name,
   kind: z.enum(SOURCE_KINDS).default("generic"),
   minLevel: z.enum(MIN_LEVELS as [string, ...string[]]).default("error"),
+  retentionDays: z.number().int().min(0).max(MAX_RETENTION_DAYS).optional(),
 });
 const patchBody = z
-  .object({ name: name.optional(), minLevel: z.enum(MIN_LEVELS as [string, ...string[]]).optional(), isActive: z.boolean().optional() })
+  .object({
+    name: name.optional(),
+    minLevel: z.enum(MIN_LEVELS as [string, ...string[]]).optional(),
+    isActive: z.boolean().optional(),
+    retentionDays: z.number().int().min(0).max(MAX_RETENTION_DAYS).optional(),
+  })
   .refine((b) => Object.keys(b).length > 0, "Nothing to change");
 
 const admin = [verifyToken, requireAdmin];
@@ -118,7 +127,7 @@ function idParam(req: Request): number {
 
 router.get("/sources", ...admin, async (req, res) => {
   try {
-    res.json({ endpoint: endpointUrl(req), sources: await listSources() });
+    res.json({ endpoint: endpointUrl(req), defaultRetentionDays: DEFAULT_RETENTION_DAYS, sources: await listSources() });
   } catch (err) {
     fail(res, err);
   }
@@ -146,6 +155,15 @@ router.patch("/sources/:id", ...admin, async (req, res) => {
 router.post("/sources/:id/rotate", ...admin, async (req, res) => {
   try {
     res.json({ ...(await rotateToken(idParam(req))), endpoint: endpointUrl(req) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Runs the retention cleanup now instead of waiting for the hourly job.
+router.post("/retention/run", ...admin, async (_req, res) => {
+  try {
+    res.json({ results: await runRetention() });
   } catch (err) {
     fail(res, err);
   }

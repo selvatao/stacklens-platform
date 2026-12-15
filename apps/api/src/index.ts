@@ -277,6 +277,14 @@ app.use((req: any, res: any, next: any) => {
     server.listen(port, host, () => {
       log(`serving on ${host}:${port}`);
     });
+
+    // Deletes errors from log sources once they pass each source's retention limit (hourly).
+    try {
+      const { startRetentionJob } = await import("./services/ingest/retention.js");
+      startRetentionJob();
+    } catch (err) {
+      console.warn("⚠️ Log source retention job not started:", err);
+    }
   } catch (error) {
     console.error("❌ Fatal server startup error:", error);
     console.error("Stack trace:", (error as Error).stack);

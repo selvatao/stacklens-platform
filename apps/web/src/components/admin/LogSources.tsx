@@ -27,6 +27,10 @@ export interface LogSource {
   eventsReceived: number;
   errorsStored: number;
   lastError: string | null;
+  /** Days to keep received errors; 0 keeps them forever. */
+  retentionDays: number;
+  errorsExpired: number;
+  lastCleanupAt: string | null;
 }
 
 const KINDS: Record<Kind, string> = {
@@ -34,6 +38,19 @@ const KINDS: Record<Kind, string> = {
   fluentbit: "Fluent Bit / Vector (containers, servers)",
   generic: "Other (HTTP JSON)",
 };
+const RETENTION_CHOICES = [7, 14, 30, 90, 180, 365, 0];
+
+function retentionLabel(days: number): string {
+  if (days === 0) return "Keep forever";
+  if (days === 365) return "1 year";
+  return `${days} days`;
+}
+
+/** The standard choices, plus a source's own value if it was set to something else through the API. */
+function retentionChoices(current?: number): number[] {
+  return current === undefined || RETENTION_CHOICES.includes(current) ? RETENTION_CHOICES : [...RETENTION_CHOICES, current].sort((a, b) => (a || 1e9) - (b || 1e9));
+}
+
 const LEVELS: Record<MinLevel, string> = {
   warning: "Warnings and above",
   error: "Errors and above",
@@ -41,7 +58,7 @@ const LEVELS: Record<MinLevel, string> = {
 };
 
 export function useLogSources() {
-  return useQuery<{ endpoint: string; sources: LogSource[] }>({
+  return useQuery<{ endpoint: string; defaultRetentionDays?: number; sources: LogSource[] }>({
     queryKey: ["ingest-sources"],
     queryFn: () => authenticatedRequest("GET", "/api/ingest/sources"),
     refetchInterval: 15_000,
@@ -128,6 +145,8 @@ export function LogSources() {
   const endpoint = data?.endpoint ?? `${window.location.origin}/api/ingest/logs`;
   const [kind, setKind] = useState<Kind>("cloudwatch");
   const [minLevel, setMinLevel] = useState<MinLevel>("error");
+  const [retention, setRetention] = useState<string | null>(null);
+  const newRetention = retention ?? String(data?.defaultRetentionDays ?? 30);
   const [issued, setIssued] = useState<{ source: LogSource; token: string; endpoint: string } | null>(null);
 
   const onError = (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -135,13 +154,25 @@ export function LogSources() {
     navigator.clipboard.writeText(text).then(() => toast({ title: "Copied" }), () => onError(new Error("Copy failed")));
 
   const create = useMutation({
-    mutationFn: (body: Record<string, string>) => authenticatedRequest("POST", "/api/ingest/sources", body),
+    mutationFn: (body: Record<string, string | number>) => authenticatedRequest("POST", "/api/ingest/sources", body),
     onSuccess: (res: any) => { setIssued(res); refetch(); },
     onError,
   });
   const update = useMutation({
-    mutationFn: ({ id, ...body }: { id: number; isActive: boolean }) => authenticatedRequest("PATCH", `/api/ingest/sources/${id}`, body),
-    onSuccess: () => refetch(),
+    mutationFn: ({ id, ...body }: { id: number; isActive?: boolean; retentionDays?: number }) =>
+      authenticatedRequest("PATCH", `/api/ingest/sources/${id}`, body),
+    onSuccess: (_res: any, vars) => {
+      if (vars.retentionDays !== undefined) {
+        toast({
+          title: "Retention updated",
+          description:
+            vars.retentionDays === 0
+              ? "Errors from this source are kept until you remove them."
+              : `Errors older than ${retentionLabel(vars.retentionDays)} are removed within the hour.`,
+        });
+      }
+      refetch();
+    },
     onError,
   });
   const rotate = useMutation({
@@ -165,7 +196,7 @@ export function LogSources() {
             </CardTitle>
             <CardDescription>
               CloudWatch (Lambda, ECS), containers and servers push logs here. Errors are stored with uploaded-file
-              errors and appear on the Real-time page as they arrive.
+              errors and kept for each source's retention period; every line shows under Live logs on the Real-time page.
             </CardDescription>
           </div>
           <Badge variant="outline">{sources.filter((s) => s.isActive).length} active</Badge>
@@ -228,9 +259,40 @@ export function LogSources() {
                   {LEVELS[s.minLevel]} · Last data {timeAgo(s.lastSeenAt)} · {plural(s.eventsReceived, "line")} received ·{" "}
                   {plural(s.errorsStored, "error")} stored · Token {s.tokenPrefix}…
                 </p>
+                <p className="text-xs text-muted-foreground">
+                  {s.retentionDays === 0
+                    ? "Errors kept forever"
+                    : `Errors kept ${retentionLabel(s.retentionDays)}`}
+                  {s.errorsExpired > 0 && ` · ${plural(s.errorsExpired, "older error")} removed`}
+                  {s.retentionDays > 0 && s.lastCleanupAt && ` · Last cleanup ${timeAgo(s.lastCleanupAt)}`}
+                </p>
                 {s.lastError && <p className="text-xs text-destructive">Last problem: {s.lastError}</p>}
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <Select
+                  value={String(s.retentionDays)}
+                  onValueChange={(v) => {
+                    const days = Number(v);
+                    if (days > 0 && (s.retentionDays === 0 || days < s.retentionDays)) {
+                      const ok = confirm(
+                        `Keep errors from "${s.name}" for ${retentionLabel(days)}? Older errors are deleted within the hour and cannot be recovered. Errors with an AI analysis or feedback are kept.`,
+                      );
+                      if (!ok) return;
+                    }
+                    update.mutate({ id: s.id, retentionDays: days });
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-[130px]" aria-label={`How long to keep errors from ${s.name}`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {retentionChoices(s.retentionDays).map((d) => (
+                      <SelectItem key={d} value={String(d)}>
+                        {retentionLabel(d)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Switch
                   checked={s.isActive}
                   aria-label={`${s.isActive ? "Pause" : "Resume"} ${s.name}`}
@@ -263,11 +325,11 @@ export function LogSources() {
             e.preventDefault();
             const form = e.currentTarget;
             const name = String(new FormData(form).get("name") || "").trim();
-            create.mutate({ name, kind, minLevel }, { onSuccess: () => form.reset() });
+            create.mutate({ name, kind, minLevel, retentionDays: Number(newRetention) }, { onSuccess: () => form.reset() });
           }}
         >
           <h3 className="text-sm font-semibold">Add a log source</h3>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="space-y-2">
               <Label htmlFor="source-name">Name</Label>
               <Input id="source-name" name="name" placeholder="prod-lambdas" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{1,62}" required />
@@ -287,6 +349,17 @@ export function LogSources() {
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {Object.entries(LEVELS).map(([v, label]) => <SelectItem key={v} value={v}>{label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Keep errors for</Label>
+              <Select value={newRetention} onValueChange={setRetention}>
+                <SelectTrigger aria-label="Keep errors for"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {retentionChoices(Number(newRetention)).map((d) => (
+                    <SelectItem key={d} value={String(d)}>{retentionLabel(d)}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

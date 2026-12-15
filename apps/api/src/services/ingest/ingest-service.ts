@@ -24,7 +24,18 @@ export interface IngestSource {
   eventsReceived: number;
   errorsStored: number;
   lastError: string | null;
+  /** Days to keep received errors; 0 keeps them forever. */
+  retentionDays: number;
+  errorsExpired: number;
+  lastCleanupAt: string | null;
 }
+
+/** Retention for new sources, in days (0 = keep forever). */
+export const DEFAULT_RETENTION_DAYS = (() => {
+  const n = Number(process.env.INGEST_RETENTION_DAYS ?? 30);
+  return Number.isInteger(n) && n >= 0 ? n : 30;
+})();
+export const MAX_RETENTION_DAYS = 3650;
 
 export interface IngestResult {
   received: number;
@@ -50,7 +61,8 @@ const MAX_LIVE_EVENTS = 200;
 
 const COLUMNS = `id, name, kind, token_prefix AS "tokenPrefix", min_level AS "minLevel", log_file_id AS "logFileId",
   is_active AS "isActive", created_at AS "createdAt", last_seen_at AS "lastSeenAt",
-  events_received::float8 AS "eventsReceived", errors_stored::float8 AS "errorsStored", last_error AS "lastError"`;
+  events_received::float8 AS "eventsReceived", errors_stored::float8 AS "errorsStored", last_error AS "lastError",
+  retention_days AS "retentionDays", errors_expired::float8 AS "errorsExpired", last_cleanup_at AS "lastCleanupAt"`;
 
 // ---------- tokens ----------
 
@@ -69,7 +81,13 @@ export async function listSources(): Promise<IngestSource[]> {
   return rows;
 }
 
-export async function createSource(input: { name: string; kind: SourceKind; minLevel: MinLevel; userId?: number }) {
+export async function createSource(input: {
+  name: string;
+  kind: SourceKind;
+  minLevel: MinLevel;
+  retentionDays?: number;
+  userId?: number;
+}) {
   const token = newToken();
   const client = await pool.connect();
   try {
@@ -81,9 +99,18 @@ export async function createSource(input: { name: string; kind: SourceKind; minL
       [`stream-${input.name}`, `${input.name} (live source)`, input.userId ?? null],
     );
     const { rows } = await client.query(
-      `INSERT INTO ingest_sources (name, kind, token_hash, token_prefix, min_level, log_file_id, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
-      [input.name, input.kind, hashToken(token), token.slice(0, 12), input.minLevel, file.rows[0].id, input.userId ?? null],
+      `INSERT INTO ingest_sources (name, kind, token_hash, token_prefix, min_level, log_file_id, created_by, retention_days)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
+      [
+        input.name,
+        input.kind,
+        hashToken(token),
+        token.slice(0, 12),
+        input.minLevel,
+        file.rows[0].id,
+        input.userId ?? null,
+        input.retentionDays ?? DEFAULT_RETENTION_DAYS,
+      ],
     );
     await client.query("COMMIT");
     return { source: rows[0] as IngestSource, token };
@@ -96,13 +123,16 @@ export async function createSource(input: { name: string; kind: SourceKind; minL
   }
 }
 
-export async function updateSource(id: number, patch: { name?: string; minLevel?: MinLevel; isActive?: boolean }) {
+export async function updateSource(
+  id: number,
+  patch: { name?: string; minLevel?: MinLevel; isActive?: boolean; retentionDays?: number },
+) {
   try {
     const { rows } = await pool.query(
       `UPDATE ingest_sources SET name = COALESCE($2, name), min_level = COALESCE($3, min_level),
-         is_active = COALESCE($4, is_active), updated_at = NOW()
+         is_active = COALESCE($4, is_active), retention_days = COALESCE($5, retention_days), updated_at = NOW()
        WHERE id = $1 RETURNING ${COLUMNS}`,
-      [id, patch.name ?? null, patch.minLevel ?? null, patch.isActive ?? null],
+      [id, patch.name ?? null, patch.minLevel ?? null, patch.isActive ?? null, patch.retentionDays ?? null],
     );
     if (!rows[0]) throw new IngestError(404, "Source not found");
     return rows[0] as IngestSource;
