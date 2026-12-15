@@ -154,9 +154,10 @@ export class AIService {
       this.providers.push(new AnthropicProvider(process.env.ANTHROPIC_API_KEY));
     }
 
-    // 3.5. Kimi 2.5 (Major Fallback)
-    // Using hardcoded key as requested for fallback
-    this.providers.push(new KimiProvider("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"));
+    // 3.5. NVIDIA NIM (fallback). Only when a key is configured; keys never belong in source code.
+    if (process.env.NVIDIA_API_KEY) {
+      this.providers.push(new KimiProvider(process.env.NVIDIA_API_KEY));
+    }
 
     // 4. OpenRouter (Quaternary)
     if (process.env.OPENROUTER_API_KEY) {
