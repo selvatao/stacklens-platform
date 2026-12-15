@@ -34,7 +34,7 @@ export interface LogSource {
 }
 
 const KINDS: Record<Kind, string> = {
-  cloudwatch: "CloudWatch (Lambda, ECS) via Firehose",
+  cloudwatch: "CloudWatch (Lambda, ECS)",
   fluentbit: "Fluent Bit / Vector (containers, servers)",
   generic: "Other (HTTP JSON)",
 };
@@ -70,7 +70,53 @@ function setupSteps(kind: Kind, endpoint: string, token: string): { title: strin
   if (kind === "cloudwatch") {
     return [
       {
-        title: "1. Create an Amazon Data Firehose stream with an HTTP endpoint destination",
+        title: "Option A, any AWS plan: 1. Create a Lambda function (Node.js 22) named stacklens-log-forwarder with this index.mjs",
+        code: [
+          "// Sends CloudWatch Logs batches to StackLens unchanged.",
+          "export const handler = async (event) => {",
+          "  if (!event?.awslogs?.data) return;",
+          "  const res = await fetch(process.env.STACKLENS_URL, {",
+          '    method: "POST",',
+          '    headers: { "content-type": "application/json", "x-stacklens-token": process.env.STACKLENS_TOKEN },',
+          "    body: JSON.stringify({ awslogs: { data: event.awslogs.data } }),",
+          "    signal: AbortSignal.timeout(8000),",
+          "  });",
+          "  console.log(`StackLens replied ${res.status}`);",
+          "  // Lambda retries a failed batch twice; a wrong token (401) will not succeed later.",
+          "  if (res.status === 429 || res.status >= 500) throw new Error(`StackLens returned ${res.status}`);",
+          "};",
+        ].join("\n"),
+      },
+      {
+        title: "2. Give it the address and token, and let CloudWatch Logs call it",
+        code: [
+          "aws lambda update-function-configuration \\",
+          "  --function-name stacklens-log-forwarder --timeout 15 \\",
+          `  --environment "Variables={STACKLENS_URL=${endpoint},STACKLENS_TOKEN=${token}}"`,
+          "",
+          "# Once per log group you subscribe in step 3:",
+          "aws lambda add-permission \\",
+          "  --function-name stacklens-log-forwarder \\",
+          "  --statement-id cwlogs-<function-name> \\",
+          "  --action lambda:InvokeFunction --principal logs.amazonaws.com \\",
+          "  --source-arn 'arn:aws:logs:<region>:<account-id>:log-group:/aws/lambda/<function-name>:*' \\",
+          "  --source-account <account-id>",
+        ].join("\n"),
+      },
+      {
+        title: "3. Subscribe each Lambda or ECS log group to the forwarder (never the forwarder's own log group)",
+        code: [
+          "# An empty pattern sends every line, so Live logs shows them all.",
+          "# Use '?ERROR ?WARN ?Exception ?\"Task timed out\"' to send less.",
+          "aws logs put-subscription-filter \\",
+          "  --log-group-name /aws/lambda/<function-name> \\",
+          "  --filter-name stacklens \\",
+          "  --filter-pattern '' \\",
+          "  --destination-arn arn:aws:lambda:<region>:<account-id>:function:stacklens-log-forwarder",
+        ].join("\n"),
+      },
+      {
+        title: "Option B, high volume (not on the AWS free plan): 1. Create an Amazon Data Firehose stream with an HTTP endpoint destination",
         code: [
           `HTTP endpoint URL:  ${endpoint}`,
           `Access key:         ${token}`,
@@ -80,7 +126,7 @@ function setupSteps(kind: Kind, endpoint: string, token: string): { title: strin
         ].join("\n"),
       },
       {
-        title: "2. Subscribe each Lambda or ECS log group to the stream",
+        title: "2. Subscribe each Lambda or ECS log group to the Firehose stream",
         code: [
           "aws logs put-subscription-filter \\",
           "  --log-group-name /aws/lambda/<function-name> \\",
