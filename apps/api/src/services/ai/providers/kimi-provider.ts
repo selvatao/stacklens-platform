@@ -1,6 +1,7 @@
 
 import axios from 'axios';
 import { AISuggestion, LLMProvider } from './types';
+import { describeError, isHttpClientError } from '../../../utils/safe-log.js';
 
 export class KimiProvider implements LLMProvider {
     name = 'NVIDIA NIM (Llama 3.1)';
@@ -71,8 +72,9 @@ export class KimiProvider implements LLMProvider {
                 throw new Error('Failed to parse AI response as JSON');
             }
         } catch (error) {
-            console.error('Kimi 2.5 raw analysis error:', error);
-            throw error;
+            console.error('Kimi 2.5 raw analysis error:', describeError(error));
+            // Rethrow without the request, whose headers hold the API key.
+            throw toSafeError(error);
         }
     }
 
@@ -139,8 +141,21 @@ export class KimiProvider implements LLMProvider {
             }
 
         } catch (error) {
-            console.error('Kimi 2.5 generation error:', error);
-            throw error;
+            console.error('Kimi 2.5 generation error:', describeError(error));
+            // Rethrow without the request, whose headers hold the API key.
+            throw toSafeError(error);
         }
     }
+}
+
+function toSafeError(error: unknown): unknown {
+    // Only HTTP client errors carry the request; anything else is safe to rethrow as it is.
+    if (!isHttpClientError(error)) return error;
+    const info = describeError(error);
+    if (typeof info !== "object" || info === null) return new Error(String(info));
+    const status = (info as any).status ? ` (HTTP ${(info as any).status})` : "";
+    const detail = (info as any).detail ? `: ${(info as any).detail}` : "";
+    const err = new Error(`NVIDIA NIM request failed${status}${detail}`.slice(0, 600));
+    (err as any).status = (info as any).status;
+    return err;
 }

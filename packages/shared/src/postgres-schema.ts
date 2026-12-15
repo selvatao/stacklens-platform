@@ -1,4 +1,4 @@
-import { pgTable, serial, text, integer, boolean, timestamp, jsonb, real, doublePrecision } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, boolean, timestamp, jsonb, real, doublePrecision, bigint } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { createInsertSchema } from "drizzle-zod";
@@ -77,6 +77,26 @@ export const errorLogs = pgTable("error_logs", {
     mlPrediction: text("ml_prediction"),
     mlConfidence: real("ml_confidence").default(0.0),
     createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Log sources that push lines to POST /api/ingest/logs (CloudWatch via Firehose, Fluent Bit, ...).
+// Only a SHA-256 hash of each token is stored. Errors land in error_logs under the source's log_files row.
+export const ingestSources = pgTable("ingest_sources", {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull().unique(),
+    kind: text("kind").notNull().default("generic"),
+    tokenHash: text("token_hash").notNull().unique(),
+    tokenPrefix: text("token_prefix").notNull(),
+    minLevel: text("min_level").notNull().default("error"),
+    logFileId: integer("log_file_id").references(() => logFiles.id),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    eventsReceived: bigint("events_received", { mode: "number" }).notNull().default(0),
+    errorsStored: bigint("errors_stored", { mode: "number" }).notNull().default(0),
+    lastError: text("last_error"),
 });
 
 export const analysisHistory = pgTable("analysis_history", {

@@ -1,4 +1,5 @@
 import "dotenv/config";
+import "./utils/install-safe-console.js";
 import express, { type Request, Response, NextFunction } from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
@@ -15,6 +16,7 @@ import userTrainingRoutes from "./routes/user-training-routes.js";
 import databaseRouter from "./routes/database-routes.js";
 import pagerdutyRoutes from "./routes/pagerduty-routes.js";
 import integrationSyncRoutes from "./routes/integration-sync-routes.js";
+import ingestRoutes from "./routes/ingest-routes.js";
 import { setupVite, serveStatic, log } from "./vite.js";
 import { agenticTrainingLoop } from "./services/agents/agentic-training-loop.js";
 import { ensureIntegrationSchemaCompatibility } from "./database/schema-compat.js";
@@ -102,7 +104,10 @@ const apiLimiter = rateLimit({
   message: { message: "Too many requests, please try again later." },
   standardHeaders: true, // Return rate limit info in `RateLimit-*` headers
   legacyHeaders: false, // Disable `X-RateLimit-*` headers
-  skip: (req) => process.env.NODE_ENV === 'test' && !req.headers['x-test-force-ratelimit'], // Skip rate limiting in test mode unless forced
+  skip: (req) =>
+    // Log intake has its own per-source limit; shippers send many requests from few IPs.
+    req.originalUrl.startsWith('/api/ingest/logs') ||
+    (process.env.NODE_ENV === 'test' && !req.headers['x-test-force-ratelimit']), // Skip rate limiting in test mode unless forced
 });
 
 // Apply rate limiter to all API routes
@@ -114,6 +119,8 @@ app.use("/api/", apiLimiter);
 app.use((req: any, res: any, next: any) => {
   // Skip body parsing for file upload endpoints and GET /api/files - multer will handle them
   // BUT allow body parsing for POST /api/files/bulk-delete which needs JSON body
+  // Log intake reads its raw (possibly gzipped) body itself
+  if (req.path === '/api/ingest/logs') return next();
   if (req.path === '/api/upload' ||
     (req.path.startsWith('/api/files') &&
       req.path !== '/api/files/bulk-delete' &&
@@ -173,6 +180,7 @@ app.use((req: any, res: any, next: any) => {
     app.use("/api/slack", slackRoutes);
     app.use("/api/pagerduty", pagerdutyRoutes);
     app.use("/api/integrations", integrationSyncRoutes);
+    app.use("/api/ingest", ingestRoutes);
     app.use(enhancedMlRoutes);
 
     // Then register the main catch-all and feature routers

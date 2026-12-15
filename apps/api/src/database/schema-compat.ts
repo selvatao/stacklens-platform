@@ -200,6 +200,25 @@ const COMPATIBILITY_STATEMENTS = [
       ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW(),
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()
   `,
+  `
+    CREATE TABLE IF NOT EXISTS ingest_sources (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL DEFAULT 'generic',
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL,
+      min_level TEXT NOT NULL DEFAULT 'error',
+      log_file_id INTEGER REFERENCES log_files(id),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ,
+      events_received BIGINT NOT NULL DEFAULT 0,
+      errors_stored BIGINT NOT NULL DEFAULT 0,
+      last_error TEXT
+    )
+  `,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

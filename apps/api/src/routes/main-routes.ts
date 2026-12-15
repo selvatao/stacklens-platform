@@ -11140,7 +11140,8 @@ Format as JSON with the following structure:
             `[LogWatcher] Detected error: ${error.errorType} - ${error.message}`
           );
 
-          // 📈 Analytics Integration: Record the error for KPI dashboard
+          // 📈 Analytics Integration: Record the error for KPI dashboard.
+          // Errors from /api/ingest/logs are already in error_logs, so they are only counted here.
           recordAnalyticsEvent({
             type: 'error',
             message: error.message || 'Unknown log error',
@@ -11152,7 +11153,7 @@ Format as JSON with the following structure:
               file: fileName,
               lineNumber: error.lineNumber
             }
-          });
+          }, { persist: !detectedError.source });
         } catch (err) {
           console.error("[LogWatcher] Failed to process error event:", err);
         }

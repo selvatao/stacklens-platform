@@ -398,8 +398,10 @@ function updateAlerts(latestMetric: Metric) {
     }
 }
 
-// Function to record an event (exported for internal use)
-export function recordAnalyticsEvent(eventData: Partial<POSEvent>) {
+// Function to record an event (exported for internal use).
+// persist: false counts the event in the live metrics only, for errors already stored elsewhere
+// (log intake stores its own rows, and AI analysis of stored errors runs on the scheduler).
+export function recordAnalyticsEvent(eventData: Partial<POSEvent>, options: { persist?: boolean } = {}) {
     const event: POSEvent = {
         type: eventData.type || 'log',
         message: eventData.message || '',
@@ -430,7 +432,7 @@ export function recordAnalyticsEvent(eventData: Partial<POSEvent>) {
         'unknown';
 
     // 🎯 Persist error events to PostgreSQL for Trends dashboard
-    if (event.type === 'error') {
+    if (event.type === 'error' && options.persist !== false) {
         const persistError = async () => {
             try {
                 // 1. Get or create virtual log file for real-time stream

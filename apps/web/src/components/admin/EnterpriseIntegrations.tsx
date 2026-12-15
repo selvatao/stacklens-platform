@@ -28,8 +28,18 @@ import {
   Zap,
   Activity,
   Bell,
-  PhoneCall
+  PhoneCall,
+  Unplug,
+  ShoppingCart,
+  KeyRound,
+  Search,
+  Cable,
+  RadioTower,
 } from "lucide-react";
+import { Link } from "wouter";
+import { APICredentialsManager } from "@/components/admin/APICredentialsManager";
+import { POSConnections, usePOSConnections } from "@/components/admin/POSConnections";
+import { LogSources, useLogSources } from "@/components/admin/LogSources";
 import { Switch } from "@/components/ui/switch";
 import { authenticatedRequest } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
@@ -37,6 +47,9 @@ import { useToast } from "@/hooks/use-toast";
 export function EnterpriseIntegrations() {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState("jira");
+  const [confluenceQuery, setConfluenceQuery] = useState("");
+  const [confluenceResults, setConfluenceResults] = useState<{ title: string; url: string; excerpt?: string }[] | null>(null);
+  const onError = (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" });
 
   // --- Jira Queries & Mutations ---
   const { data: jiraStatus, refetch: refetchJira } = useQuery({
@@ -154,6 +167,61 @@ export function EnterpriseIntegrations() {
     onError: (err: any) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // --- Jira tickets, POS connections and AI provider keys ---
+  const { data: jiraTickets } = useQuery({
+    queryKey: ["jira-tickets-all"],
+    queryFn: () => authenticatedRequest("GET", "/api/jira/tickets/all?limit=10"),
+    enabled: !!jiraStatus?.configured,
+  });
+  const { data: posConnections = [], refetch: refetchPOS } = usePOSConnections();
+  const { data: credentials = [], refetch: refetchCredentials } = useQuery<{ isActive: boolean }[]>({
+    queryKey: ["/api/admin/credentials"],
+    queryFn: () => authenticatedRequest("GET", "/api/admin/credentials"),
+  });
+
+  const searchConfluence = useMutation({
+    mutationFn: (q: string) => authenticatedRequest("GET", `/api/confluence/search?q=${encodeURIComponent(q)}`),
+    onSuccess: (res: any) => setConfluenceResults(res?.results ?? []),
+    onError,
+  });
+
+  // Removes the saved configuration. A connection set up from server environment variables stays.
+  const disconnect = useMutation({
+    mutationFn: (service: "jira" | "confluence" | "slack" | "pagerduty") =>
+      authenticatedRequest("DELETE", `/api/${service}/config`),
+    onSuccess: (_res, service) => {
+      toast({ title: "Disconnected", description: `Saved ${service} configuration removed.` });
+      ({ jira: refetchJira, confluence: refetchConfluence, slack: refetchSlack, pagerduty: refetchPD })[service]();
+    },
+    onError,
+  });
+  const confirmDisconnect = (service: "jira" | "confluence" | "slack" | "pagerduty", label: string) => {
+    if (confirm(`Remove the saved ${label} configuration? StackLens stops using it until you connect again.`)) {
+      disconnect.mutate(service);
+    }
+  };
+  const DisconnectButton = ({ service, label }: { service: "jira" | "confluence" | "slack" | "pagerduty"; label: string }) => (
+    <Button type="button" variant="outline" onClick={() => confirmDisconnect(service, label)} disabled={disconnect.isPending}>
+      <Unplug className="h-4 w-4 mr-2" /> Disconnect
+    </Button>
+  );
+
+  const { data: logSources, refetch: refetchSources } = useLogSources();
+  const sourceList = logSources?.sources ?? [];
+  const liveSources = sourceList.filter((s) => s.isActive && s.lastSeenAt && Date.now() - new Date(s.lastSeenAt).getTime() < 15 * 60_000).length;
+  const activePOS = posConnections.filter((c) => c.isActive).length;
+  const activeKeys = credentials.filter((c) => c.isActive).length;
+  const overview = [
+    { tab: "log-sources", name: "Log sources", icon: RadioTower, ok: liveSources > 0, detail: sourceList.length ? `${liveSources} of ${sourceList.length} sent data in 15 min` : "CloudWatch, Lambda, containers" },
+    { tab: "jira", name: "Jira", icon: Trello, ok: !!jiraStatus?.configured, detail: jiraStatus?.configured ? `${jiraStatus.host} · ${jiraStatus.projectKey}` : "Not configured" },
+    { tab: "confluence", name: "Confluence", icon: BookOpen, ok: !!confluenceStatus?.configured, detail: confluenceStatus?.configured ? `${confluenceStatus.host} · ${confluenceStatus.spaceKey}` : "Not configured" },
+    { tab: "slack", name: "Slack", icon: Slack, ok: !!slackStatus?.configured, detail: slackStatus?.configured ? `Channel ${slackStatus.defaultChannel ?? "not set"}` : "Not configured" },
+    { tab: "pagerduty", name: "PagerDuty", icon: Bell, ok: !!pdStatus?.configured, detail: pdStatus?.configured ? (pdStatus.hasRestApiKey ? "Alerts and incident sync" : "Alerts only") : "Not configured" },
+    { tab: "pos", name: "POS applications", icon: ShoppingCart, ok: activePOS > 0, detail: `${activePOS} of ${posConnections.length} active` },
+    { tab: "ai-providers", name: "AI provider keys", icon: KeyRound, ok: activeKeys > 0, detail: `${activeKeys} of ${credentials.length} active` },
+    { tab: "jira", name: "Log watcher", icon: Activity, ok: !!watcherStatus?.isWatching, detail: watcherStatus?.isWatching ? "Watching pos-application.log" : "Idle" },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -163,14 +231,45 @@ export function EnterpriseIntegrations() {
             Connect StackLens to your enterprise tools for better context and automation.
           </p>
         </div>
-        <Button onClick={() => { refetchJira(); refetchConfluence(); refetchSlack(); refetchPD(); }} variant="outline" size="sm">
+        <Button onClick={() => { refetchJira(); refetchConfluence(); refetchSlack(); refetchPD(); refetchPOS(); refetchCredentials(); refetchWatcher(); refetchAutomation(); refetchSources(); }} variant="outline" size="sm">
           <RefreshCw className="h-4 w-4 mr-2" />
           Refresh Status
         </Button>
       </div>
 
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {overview.map((item) => (
+          <button
+            key={item.name}
+            type="button"
+            onClick={() => setActiveTab(item.tab)}
+            className="flex items-start gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50"
+          >
+            <item.icon className="h-5 w-5 mt-0.5 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-sm">{item.name}</span>
+                {item.ok ? (
+                  <CheckCircle className="h-4 w-4 shrink-0 text-green-600" aria-label="Connected" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-muted-foreground" aria-label="Not connected" />
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground truncate">{item.detail}</p>
+            </div>
+          </button>
+        ))}
+        <Link href="/integration-sync" className="flex items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50">
+            <Cable className="h-5 w-5 mt-0.5 shrink-0 text-muted-foreground" />
+            <div className="min-w-0">
+              <span className="font-medium text-sm flex items-center gap-1">Training sync <ExternalLink className="h-3 w-3" /></span>
+              <p className="text-xs text-muted-foreground">Import Jira, Confluence, Slack and PagerDuty history</p>
+            </div>
+        </Link>
+      </div>
+
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="grid w-full grid-cols-4">
+        <TabsList className="flex h-auto w-full flex-wrap justify-start">
           <TabsTrigger value="jira" className="flex items-center gap-2">
             <Trello className="h-4 w-4" /> Jira
           </TabsTrigger>
@@ -182,6 +281,15 @@ export function EnterpriseIntegrations() {
           </TabsTrigger>
           <TabsTrigger value="pagerduty" className="flex items-center gap-2">
             <Bell className="h-4 w-4" /> PagerDuty
+          </TabsTrigger>
+          <TabsTrigger value="log-sources" className="flex items-center gap-2">
+            <RadioTower className="h-4 w-4" /> Log sources
+          </TabsTrigger>
+          <TabsTrigger value="pos" className="flex items-center gap-2">
+            <ShoppingCart className="h-4 w-4" /> POS
+          </TabsTrigger>
+          <TabsTrigger value="ai-providers" className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4" /> AI providers
           </TabsTrigger>
         </TabsList>
 
@@ -251,6 +359,7 @@ export function EnterpriseIntegrations() {
                         Test
                       </Button>
                     )}
+                    {jiraStatus?.configured && <DisconnectButton service="jira" label="Jira" />}
                   </div>
                 </form>
               </CardContent>
@@ -318,6 +427,42 @@ export function EnterpriseIntegrations() {
               </Card>
             </div>
           </div>
+
+          {jiraStatus?.configured && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Recent tickets</CardTitle>
+                <CardDescription>The latest Jira tickets StackLens created from detected errors.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {!jiraTickets?.tickets?.length ? (
+                  <p className="text-sm text-muted-foreground">No tickets yet.</p>
+                ) : (
+                  <div className="divide-y">
+                    {jiraTickets.tickets.map((t: any) => (
+                      <div key={t.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                        <div className="min-w-0">
+                          <a
+                            className="font-medium hover:underline"
+                            href={`https://${String(jiraStatus.host).replace(/^https?:\/\//, "")}/browse/${t.ticketKey}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {t.ticketKey}
+                          </a>
+                          <span className="ml-2 text-muted-foreground truncate">{t.title}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Badge variant="outline">{t.severity}</Badge>
+                          <Badge variant="secondary">{t.status}</Badge>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         {/* CONFLUENCE CONTENT */}
@@ -374,11 +519,51 @@ export function EnterpriseIntegrations() {
                     <Input id="apiToken" name="apiToken" type="password" placeholder="••••••••••••••••" required={!confluenceStatus?.configured} />
                   </div>
                 </div>
-                <Button type="submit" disabled={updateConfluenceMutation.isPending} className="w-full">
-                  {updateConfluenceMutation.isPending ? <RefreshCw className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
-                  Save Confluence Configuration
-                </Button>
+                <div className="flex gap-4">
+                  <Button type="submit" disabled={updateConfluenceMutation.isPending} className="flex-1">
+                    {updateConfluenceMutation.isPending ? <RefreshCw className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                    Save Confluence Configuration
+                  </Button>
+                  {confluenceStatus?.configured && <DisconnectButton service="confluence" label="Confluence" />}
+                </div>
               </form>
+
+              {confluenceStatus?.configured && (
+                <div className="space-y-3 border-t pt-4">
+                  <Label htmlFor="confluence-search">Search runbooks</Label>
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (confluenceQuery.trim()) searchConfluence.mutate(confluenceQuery.trim());
+                    }}
+                  >
+                    <Input
+                      id="confluence-search"
+                      value={confluenceQuery}
+                      onChange={(e) => setConfluenceQuery(e.target.value)}
+                      placeholder="printer offline"
+                    />
+                    <Button type="submit" variant="outline" disabled={searchConfluence.isPending}>
+                      <Search className="h-4 w-4 mr-2" /> Search
+                    </Button>
+                  </form>
+                  {confluenceResults && (
+                    confluenceResults.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No pages found.</p>
+                    ) : (
+                      <ul className="space-y-2 text-sm">
+                        {confluenceResults.map((r) => (
+                          <li key={r.url}>
+                            <a className="font-medium hover:underline" href={r.url} target="_blank" rel="noreferrer">{r.title}</a>
+                            {r.excerpt && <p className="text-xs text-muted-foreground line-clamp-2">{r.excerpt}</p>}
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -422,6 +607,7 @@ export function EnterpriseIntegrations() {
                       Test Notification
                     </Button>
                   )}
+                  {slackStatus?.configured && <DisconnectButton service="slack" label="Slack" />}
                 </div>
               </form>
             </CardContent>
@@ -515,10 +701,23 @@ export function EnterpriseIntegrations() {
                       Test Incident
                     </Button>
                   )}
+                  {pdStatus?.configured && <DisconnectButton service="pagerduty" label="PagerDuty" />}
                 </div>
               </form>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="log-sources">
+          <LogSources />
+        </TabsContent>
+
+        <TabsContent value="pos">
+          <POSConnections />
+        </TabsContent>
+
+        <TabsContent value="ai-providers">
+          <APICredentialsManager />
         </TabsContent>
       </Tabs>
     </div>
