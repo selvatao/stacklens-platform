@@ -1,8 +1,9 @@
 /**
  * Retention for errors received through /api/ingest/logs.
  *
- * Each source keeps its errors for retention_days (0 = forever), counted from when StackLens received them
- * (error_logs.created_at), so a backfill of old logs is not deleted on arrival. Uploaded files are never touched:
+ * Each source keeps its errors for retention_days (0 = forever), counted from when StackLens last received them
+ * (error_logs.last_seen_at, else created_at), so a backfill of old logs is not deleted on arrival and an error that
+ * keeps recurring is kept. Uploaded files are never touched:
  * only rows under a source's own log_files row are deleted.
  *
  * Errors that people or the AI have worked on are kept: those with an AI analysis, a response evaluation or
@@ -26,6 +27,7 @@ const FIRST_RUN_DELAY_MS = 2 * 60 * 1000;
  */
 const INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS error_logs_file_id_created_at_idx ON error_logs (file_id, created_at)`,
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS error_logs_file_id_fingerprint_idx ON error_logs (file_id, fingerprint) WHERE fingerprint IS NOT NULL`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS error_embeddings_error_id_idx ON error_embeddings (error_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS ai_analysis_results_error_log_id_idx ON ai_analysis_results (error_log_id)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS suggestion_feedback_error_id_idx ON suggestion_feedback (error_id)`,
@@ -75,6 +77,7 @@ async function cleanSource(src: { id: number; logFileId: number; retentionDays: 
         `SELECT e.id FROM error_logs e
           WHERE e.file_id = $1
             AND e.created_at < NOW() - make_interval(days => $2)
+            AND COALESCE(e.last_seen_at, e.created_at) < NOW() - make_interval(days => $2)
             AND NOT EXISTS (SELECT 1 FROM ai_analysis_results a WHERE a.error_log_id = e.id)
             AND NOT EXISTS (SELECT 1 FROM ai_response_evaluations v WHERE v.error_id = e.id)
             AND NOT EXISTS (SELECT 1 FROM suggestion_feedback f WHERE f.error_id = e.id)
@@ -124,7 +127,8 @@ async function cleanSource(src: { id: number; logFileId: number; retentionDays: 
 async function countOlder(src: { logFileId: number; retentionDays: number }): Promise<number> {
   const { rows } = await pool.query(
     `SELECT COUNT(*)::int AS n FROM error_logs e
-      WHERE e.file_id = $1 AND e.created_at < NOW() - make_interval(days => $2)`,
+      WHERE e.file_id = $1 AND e.created_at < NOW() - make_interval(days => $2)
+            AND COALESCE(e.last_seen_at, e.created_at) < NOW() - make_interval(days => $2)`,
     [src.logFileId, src.retentionDays],
   );
   return rows[0]?.n ?? 0;

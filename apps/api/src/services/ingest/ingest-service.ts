@@ -40,7 +40,7 @@ export const MAX_RETENTION_DAYS = 3650;
 export interface IngestResult {
   received: number;
   stored: number;
-  /** Repeats of an error already stored in the last minute. */
+  /** Occurrences of an error that is already saved and still recurring: counted on that row, not saved again. */
   repeats: number;
   /** Lines that were not errors, or below the source's minimum level. */
   skipped: number;
@@ -55,7 +55,11 @@ export class IngestError extends Error {
 
 const MAX_EVENTS_PER_REQUEST = Number(process.env.INGEST_MAX_EVENTS_PER_REQUEST || 50_000);
 const MAX_EVENTS_PER_MINUTE = Number(process.env.INGEST_MAX_EVENTS_PER_MINUTE || 120_000);
-const REPEAT_WINDOW_MS = Number(process.env.INGEST_REPEAT_WINDOW_MS || 60_000);
+/**
+ * An error that recurs within this many minutes of when it was last seen is counted on the row already
+ * saved (occurrences, last_seen_at) instead of being saved again. After a quiet spell it is saved afresh.
+ */
+export const REPEAT_WINDOW_MINUTES = Math.max(1, Number(process.env.INGEST_REPEAT_WINDOW_MINUTES || 60));
 /** Most live-feed events sent per request, so one burst cannot flood the Real-time page. */
 const MAX_LIVE_EVENTS = 200;
 
@@ -187,7 +191,6 @@ async function getParser(): Promise<LineParser> {
 }
 
 const minuteWindow = new Map<number, { start: number; count: number }>();
-const recent = new Map<string, number>();
 
 function checkRate(sourceId: number, n: number) {
   const now = Date.now();
@@ -202,15 +205,64 @@ function checkRate(sourceId: number, n: number) {
   w.count += n;
 }
 
-function isRepeat(sourceId: number, fp: string, now: number): boolean {
-  const key = `${sourceId}|${fp}`;
-  const until = recent.get(key);
-  if (until && until > now) return true;
-  recent.set(key, now + REPEAT_WINDOW_MS);
-  if (recent.size > 50_000) {
-    for (const [k, t] of recent) if (t <= now) recent.delete(k);
+/** One distinct error in a batch: its first occurrence and how many times it appeared. */
+export interface ErrorGroup {
+  error: ClassifiedError;
+  /** Set once the group is saved as a new error row. */
+  savedId?: number;
+  savedLine?: number;
+  /** Positions in the batch, first occurrence first. */
+  indexes: number[];
+}
+
+/** Groups a batch's errors by fingerprint, keeping arrival order. */
+export function groupByFingerprint(errors: { index: number; error: ClassifiedError }[]): ErrorGroup[] {
+  const groups = new Map<string, ErrorGroup>();
+  for (const { index, error } of errors) {
+    const g = groups.get(error.fingerprint);
+    if (g) g.indexes.push(index);
+    else groups.set(error.fingerprint, { error, indexes: [index] });
   }
-  return false;
+  return [...groups.values()];
+}
+
+/** One batch at a time per source in this process, so two batches cannot both save the same new error. */
+const sourceQueues = new Map<number, Promise<unknown>>();
+function serialised<T>(sourceId: number, fn: () => Promise<T>): Promise<T> {
+  const prev = sourceQueues.get(sourceId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  sourceQueues.set(sourceId, next);
+  next.finally(() => {
+    if (sourceQueues.get(sourceId) === next) sourceQueues.delete(sourceId);
+  }).catch(() => undefined);
+  return next;
+}
+
+/** Unresolved errors of this source seen within the repeat window, by fingerprint. */
+async function findRecurring(fileId: number, fingerprints: string[]): Promise<Map<string, number>> {
+  if (fingerprints.length === 0) return new Map();
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (fingerprint) id, fingerprint FROM error_logs
+      WHERE file_id = $1 AND fingerprint = ANY($2::text[]) AND resolved IS NOT TRUE
+        AND COALESCE(last_seen_at, created_at) > NOW() - make_interval(mins => $3)
+      ORDER BY fingerprint, id DESC`,
+    [fileId, fingerprints, REPEAT_WINDOW_MINUTES],
+  );
+  return new Map(rows.map((r: any) => [r.fingerprint as string, r.id as number]));
+}
+
+/** Adds occurrences to rows already saved, or sets them on rows just saved, and marks them seen now. */
+async function recordOccurrences(updates: { id: number; add: number; fingerprint: string }[], fresh: boolean) {
+  if (updates.length === 0) return;
+  await pool.query(
+    `UPDATE error_logs e SET
+        occurrences = ${fresh ? "v.n" : "e.occurrences + v.n"},
+        fingerprint = v.fp,
+        last_seen_at = NOW()
+      FROM unnest($1::int[], $2::int[], $3::text[]) AS v(id, n, fp)
+      WHERE e.id = v.id`,
+    [updates.map((u) => u.id), updates.map((u) => u.add), updates.map((u) => u.fingerprint)],
+  );
 }
 
 /** Classifies a decoded batch, stores the errors and pushes them to the live feed. */
@@ -222,82 +274,95 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
   checkRate(source.id, events.length);
 
   const parser = await getParser();
-  const now = Date.now();
-  const errors: ClassifiedError[] = [];
-  const errorIndex: number[] = [];
-  const outcomes = new Map<number, LiveOutcome>();
-  let repeats = 0;
+  const classified: { index: number; error: ClassifiedError }[] = [];
   events.forEach((ev, i) => {
     const c = classify(ev, parser, source.minLevel);
-    if (!c) return;
-    if (isRepeat(source.id, c.fingerprint, now)) {
-      repeats++;
-      outcomes.set(i, { severity: c.severity, stored: "repeat" });
-    } else {
-      errors.push(c);
-      errorIndex.push(i);
-      outcomes.set(i, { severity: c.severity, stored: "stored" });
-    }
+    if (c) classified.push({ index: i, error: c });
   });
+  const groups = groupByFingerprint(classified);
+  const outcomes = new Map<number, LiveOutcome>();
 
-  // Reserve line numbers and update the counters in one statement.
-  const { rows } = await pool.query(
-    `UPDATE ingest_sources SET events_received = events_received + $2, errors_stored = errors_stored + $3,
-       last_seen_at = NOW(), last_error = NULL
-     WHERE id = $1 RETURNING errors_stored::float8 AS stored`,
-    [source.id, events.length, errors.length],
-  );
-  const firstLine = (rows[0]?.stored ?? errors.length) - errors.length + 1;
+  const newGroups = await serialised(source.id, async () => {
+    const recurring = source.logFileId ? await findRecurring(source.logFileId, groups.map((g) => g.error.fingerprint)) : new Map();
+    const fresh = groups.filter((g) => !recurring.has(g.error.fingerprint));
 
-  if (errors.length > 0 && source.logFileId) {
-    const receivedAt = new Date();
-    const stored = await storage.createErrorLogsBatch(
-      errors.map((e, i) => ({
-        fileId: source.logFileId!,
-        lineNumber: firstLine + i,
-        timestamp: e.timestamp ?? receivedAt,
-        severity: e.severity,
-        errorType: e.errorType,
-        message: e.message,
-        fullText: e.fullText,
-        pattern: e.pattern,
-        resolved: false,
-      })) as any,
+    // Still-recurring errors: count them on the row already saved.
+    const known = groups.filter((g) => recurring.has(g.error.fingerprint));
+    await recordOccurrences(
+      known.map((g) => ({ id: recurring.get(g.error.fingerprint)!, add: g.indexes.length, fingerprint: g.error.fingerprint })),
+      false,
     );
-    await updateFileTotals(source.logFileId, errors);
-    stored.forEach((row: any, i: number) => {
-      const o = outcomes.get(errorIndex[i]);
-      if (o) o.errorId = row.id;
-    });
+    for (const g of known) {
+      for (const i of g.indexes) outcomes.set(i, { severity: g.error.severity, stored: "repeat", errorId: recurring.get(g.error.fingerprint) });
+    }
 
-    // Same event the file watcher sends: the Real-time page and the KPI analytics pick it up.
-    stored.slice(0, MAX_LIVE_EVENTS).forEach((row: any, i: number) => {
-      const e = errors[i];
-      logWatcher.emit("error-detected", {
-        file: `stream:${source.name}`,
-        error: {
-          id: row.id,
-          lineNumber: row.lineNumber,
-          timestamp: row.timestamp ?? e.timestamp,
+    // Reserve line numbers and update the counters in one statement.
+    const { rows } = await pool.query(
+      `UPDATE ingest_sources SET events_received = events_received + $2, errors_stored = errors_stored + $3,
+         last_seen_at = NOW(), last_error = NULL
+       WHERE id = $1 RETURNING errors_stored::float8 AS stored`,
+      [source.id, events.length, fresh.length],
+    );
+    const firstLine = (rows[0]?.stored ?? fresh.length) - fresh.length + 1;
+
+    if (fresh.length > 0 && source.logFileId) {
+      const receivedAt = new Date();
+      const stored = await storage.createErrorLogsBatch(
+        fresh.map(({ error: e }, i) => ({
+          fileId: source.logFileId!,
+          lineNumber: firstLine + i,
+          timestamp: e.timestamp ?? receivedAt,
           severity: e.severity,
           errorType: e.errorType,
           message: e.message,
           fullText: e.fullText,
-        },
-        source: { id: source.id, name: source.name, kind: source.kind },
-        timestamp: new Date().toISOString(),
+          pattern: e.pattern,
+          resolved: false,
+        })) as any,
+      );
+      await recordOccurrences(
+        stored.map((row: any, i: number) => ({ id: row.id, add: fresh[i].indexes.length, fingerprint: fresh[i].error.fingerprint })),
+        true,
+      );
+      await updateFileTotals(source.logFileId, fresh.map((g) => g.error));
+      stored.forEach((row: any, i: number) => {
+        const [first, ...rest] = fresh[i].indexes;
+        outcomes.set(first, { severity: fresh[i].error.severity, stored: "stored", errorId: row.id });
+        for (const r of rest) outcomes.set(r, { severity: fresh[i].error.severity, stored: "repeat", errorId: row.id });
+        fresh[i].savedId = row.id;
+        fresh[i].savedLine = row.lineNumber ?? row.line_number;
       });
+    }
+    return fresh;
+  });
+
+  // Same event the file watcher sends: the Real-time page and the KPI analytics pick it up. Once per saved error.
+  newGroups.filter((g) => g.savedId).slice(0, MAX_LIVE_EVENTS).forEach((g) => {
+    const e = g.error;
+    logWatcher.emit("error-detected", {
+      file: `stream:${source.name}`,
+      error: {
+        id: g.savedId,
+        lineNumber: g.savedLine,
+        timestamp: e.timestamp ?? new Date(),
+        severity: e.severity,
+        errorType: e.errorType,
+        message: e.message,
+        fullText: e.fullText,
+      },
+      source: { id: source.id, name: source.name, kind: source.kind },
+      timestamp: new Date().toISOString(),
     });
-  }
+  });
 
   // Every line, not only errors, goes to the live view on the Real-time page (memory only).
   publish({ id: source.id, name: source.name }, events, outcomes);
 
   return {
     received: events.length,
-    stored: errors.length,
-    repeats,
-    skipped: events.length - errors.length - repeats,
+    stored: newGroups.filter((g) => g.savedId).length,
+    repeats: classified.length - newGroups.length,
+    skipped: events.length - classified.length,
     controlMessages: body.controlMessages,
   };
 }
@@ -316,6 +381,6 @@ async function updateFileTotals(fileId: number, errors: ClassifiedError[]) {
 /** For tests. */
 export function _resetIngestState() {
   minuteWindow.clear();
-  recent.clear();
+  sourceQueues.clear();
   parserCache = null;
 }

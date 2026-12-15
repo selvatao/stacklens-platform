@@ -223,6 +223,10 @@ const COMPATIBILITY_STATEMENTS = [
   `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS retention_days INTEGER NOT NULL DEFAULT 30`,
   `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS errors_expired BIGINT NOT NULL DEFAULT 0`,
   `ALTER TABLE ingest_sources ADD COLUMN IF NOT EXISTS last_cleanup_at TIMESTAMPTZ`,
+  // Errors from log sources that keep recurring are counted on one row instead of being saved again.
+  `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS occurrences INTEGER NOT NULL DEFAULT 1`,
+  `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP`,
+  `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS fingerprint TEXT`,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

@@ -8547,6 +8547,8 @@ Format as JSON with the following structure:
             mlPrediction: errorLogs.mlPrediction,
             mlConfidence: errorLogs.mlConfidence,
             createdAt: errorLogs.createdAt,
+            occurrences: errorLogs.occurrences,
+            lastSeenAt: errorLogs.lastSeenAt,
             filename: logFiles.originalName,
           })
           .from(errorLogs)

@@ -26,6 +26,9 @@ interface ErrorLog {
   mlPrediction?: any;
   storeNumber?: string | null;
   kioskNumber?: string | null;
+  /** Errors from log sources: how often it recurred, and when last. */
+  occurrences?: number;
+  lastSeenAt?: string | null;
 }
 
 interface ErrorTableProps {
@@ -152,8 +155,19 @@ export default function ErrorTable({
               </TableCell>
               <TableCell className="font-medium">{error.errorType}</TableCell>
               <TableCell className="max-w-md">
-                <div className="truncate" title={error.message}>
-                  {truncateMessage(error.message)}
+                <div className="flex min-w-0 items-center gap-2">
+                  <div className="min-w-0 truncate" title={error.message}>
+                    {truncateMessage(error.message)}
+                  </div>
+                  {(error.occurrences ?? 1) > 1 && (
+                    <Badge
+                      variant="outline"
+                      className="shrink-0"
+                      title={`Happened ${error.occurrences!.toLocaleString()} times${error.lastSeenAt ? `, last at ${new Date(error.lastSeenAt).toLocaleString()}` : ""}`}
+                    >
+                      ×{error.occurrences!.toLocaleString()}
+                    </Badge>
+                  )}
                 </div>
               </TableCell>
               <TableCell>

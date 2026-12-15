@@ -38,6 +38,9 @@ interface ErrorLog {
   mlPrediction?: any;
   storeNumber?: string | null;
   kioskNumber?: string | null;
+  /** Errors from log sources: how often it recurred, and when last. */
+  occurrences?: number;
+  lastSeenAt?: string | null;
 }
 
 interface ErrorsResponse {
@@ -135,6 +138,8 @@ const transformErrorLog = (apiError: any): ErrorLog => {
     mlPrediction: mlPrediction,
     storeNumber: apiError.storeNumber || null,
     kioskNumber: apiError.kioskNumber || null,
+    occurrences: Number(apiError.occurrences) || 1,
+    lastSeenAt: apiError.lastSeenAt ?? null,
   };
 };
 

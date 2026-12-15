@@ -77,6 +77,11 @@ export const errorLogs = pgTable("error_logs", {
     mlPrediction: text("ml_prediction"),
     mlConfidence: real("ml_confidence").default(0.0),
     createdAt: timestamp("created_at").defaultNow(),
+    // Log-source errors only: how often the same error recurred, when it was last received, and the key
+    // used to recognise it. Uploaded errors keep occurrences = 1 and no fingerprint.
+    occurrences: integer("occurrences").notNull().default(1),
+    lastSeenAt: timestamp("last_seen_at"),
+    fingerprint: text("fingerprint"),
 });
 
 // Log sources that push lines to POST /api/ingest/logs (CloudWatch via Firehose, Fluent Bit, ...).

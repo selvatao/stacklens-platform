@@ -374,7 +374,14 @@ export default function LiveLogs() {
                             </Link>
                           </div>
                         )}
-                        {l.stored === "repeat" && <div>Same error as one saved in the last minute; counted, not saved again.</div>}
+                        {l.stored === "repeat" && (
+                          <div>
+                            Repeat of error{l.errorId ? ` #${l.errorId}` : ""}, which is still recurring: counted on that error, not saved again ·{" "}
+                            <Link href="/all-errors" className="underline">
+                              Open All Errors
+                            </Link>
+                          </div>
+                        )}
                       </div>
                     )}
                   </li>
