@@ -18,6 +18,8 @@ export interface ClassifiedError {
   timestamp: Date | null;
   /** Used to fold repeats of the same error together. */
   fingerprint: string;
+  /** The container, function or app that logged it, when the shipper says. */
+  service?: string;
 }
 
 const RANK: Record<Severity, number> = { low: 0, medium: 1, high: 2, critical: 3 };
@@ -84,6 +86,7 @@ export function classify(ev: RawEvent, parser: LineParser, minLevel: MinLevel): 
     pattern: parsed?.pattern ?? null,
     timestamp: ev.timestamp ?? null,
     fingerprint: fingerprint(ev.service, errorType, message),
+    service: ev.service,
   };
 }
 

@@ -5,6 +5,7 @@ import { LogParser } from "../log-parser.js";
 import { logWatcher } from "../log-watcher.js";
 import { classify, type ClassifiedError, type LineParser, type MinLevel } from "./classify.js";
 import { publish, type LiveOutcome } from "./live-tail.js";
+import { proposeForErrors } from "../heal/heal-service.js";
 import type { DecodedBody } from "./decode.js";
 
 export const SOURCE_KINDS = ["cloudwatch", "fluentbit", "generic"] as const;
@@ -357,6 +358,14 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
 
   // Every line, not only errors, goes to the live view on the Real-time page (memory only).
   publish({ id: source.id, name: source.name }, events, outcomes);
+
+  // Auto-heal: propose any runbook that matches these errors, new or recurring. Runs after the reply is
+  // decided so shippers are never slowed down or failed by it.
+  const healCandidates = groups.flatMap((g) => {
+    const errorId = outcomes.get(g.indexes[0])?.errorId;
+    return errorId ? [{ errorId, message: g.error.message, service: g.error.service }] : [];
+  });
+  proposeForErrors(healCandidates).catch((err) => console.error("[heal] could not propose actions:", err));
 
   return {
     received: events.length,

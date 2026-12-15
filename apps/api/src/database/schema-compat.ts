@@ -227,6 +227,61 @@ const COMPATIBILITY_STATEMENTS = [
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS occurrences INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP`,
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS fingerprint TEXT`,
+  // Auto-heal: runners near the workloads, runbooks that map errors to allowed actions, and the actions taken.
+  `
+    CREATE TABLE IF NOT EXISTS heal_runners (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ
+    )
+  `,
+  `
+    CREATE TABLE IF NOT EXISTS heal_runbooks (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      match_text TEXT NOT NULL,
+      match_service TEXT,
+      action TEXT NOT NULL,
+      target TEXT NOT NULL,
+      path TEXT,
+      runner_id INTEGER REFERENCES heal_runners(id) ON DELETE SET NULL,
+      max_per_hour INTEGER NOT NULL DEFAULT 3,
+      cooldown_minutes INTEGER NOT NULL DEFAULT 10,
+      verify_minutes INTEGER NOT NULL DEFAULT 2,
+      created_by INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `,
+  `
+    CREATE TABLE IF NOT EXISTS heal_actions (
+      id SERIAL PRIMARY KEY,
+      runbook_id INTEGER REFERENCES heal_runbooks(id) ON DELETE SET NULL,
+      runbook_name TEXT NOT NULL,
+      error_log_id INTEGER REFERENCES error_logs(id) ON DELETE SET NULL,
+      runner_id INTEGER REFERENCES heal_runners(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      target TEXT NOT NULL,
+      path TEXT,
+      status TEXT NOT NULL DEFAULT 'proposed',
+      proposed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decided_by INTEGER REFERENCES users(id),
+      decided_at TIMESTAMPTZ,
+      started_at TIMESTAMPTZ,
+      finished_at TIMESTAMPTZ,
+      verify_after TIMESTAMPTZ,
+      verified_at TIMESTAMPTZ,
+      result TEXT
+    )
+  `,
+  `CREATE INDEX IF NOT EXISTS heal_actions_status_idx ON heal_actions (status)`,
+  `CREATE INDEX IF NOT EXISTS heal_actions_error_idx ON heal_actions (error_log_id)`,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

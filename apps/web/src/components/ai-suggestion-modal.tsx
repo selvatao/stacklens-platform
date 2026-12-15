@@ -32,6 +32,7 @@ import {
   FileText,
 } from "lucide-react";
 import { SEVERITY_COLORS } from "@/lib/constants";
+import { HealPanel } from "@/components/admin/AutoHeal";
 
 interface ErrorLog {
   id: number;
@@ -267,6 +268,8 @@ export default function AISuggestionModal({
               </div>
             </CardContent>
           </Card>
+
+          <HealPanel errorId={error.id} />
 
           {/* AI Analysis */}
           {suggestion ? (

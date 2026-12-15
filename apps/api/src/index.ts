@@ -17,6 +17,7 @@ import databaseRouter from "./routes/database-routes.js";
 import pagerdutyRoutes from "./routes/pagerduty-routes.js";
 import integrationSyncRoutes from "./routes/integration-sync-routes.js";
 import ingestRoutes from "./routes/ingest-routes.js";
+import healRoutes from "./routes/heal-routes.js";
 import { setupVite, serveStatic, log } from "./vite.js";
 import { agenticTrainingLoop } from "./services/agents/agentic-training-loop.js";
 import { ensureIntegrationSchemaCompatibility } from "./database/schema-compat.js";
@@ -107,6 +108,8 @@ const apiLimiter = rateLimit({
   skip: (req) =>
     // Log intake has its own per-source limit; shippers send many requests from few IPs.
     req.originalUrl.startsWith('/api/ingest/logs') ||
+    // Auto-heal runners poll every few seconds and are checked by their own token.
+    req.originalUrl.startsWith('/api/heal/runner/') ||
     (process.env.NODE_ENV === 'test' && !req.headers['x-test-force-ratelimit']), // Skip rate limiting in test mode unless forced
 });
 
@@ -181,6 +184,7 @@ app.use((req: any, res: any, next: any) => {
     app.use("/api/pagerduty", pagerdutyRoutes);
     app.use("/api/integrations", integrationSyncRoutes);
     app.use("/api/ingest", ingestRoutes);
+    app.use("/api/heal", healRoutes);
     app.use(enhancedMlRoutes);
 
     // Then register the main catch-all and feature routers
@@ -284,6 +288,14 @@ app.use((req: any, res: any, next: any) => {
       startRetentionJob();
     } catch (err) {
       console.warn("⚠️ Log source retention job not started:", err);
+    }
+
+    // Auto-heal: checks whether approved actions stopped their errors (every 15 s).
+    try {
+      const { startHealVerifier } = await import("./services/heal/heal-service.js");
+      startHealVerifier();
+    } catch (err) {
+      console.warn("⚠️ Auto-heal verifier not started:", err);
     }
   } catch (error) {
     console.error("❌ Fatal server startup error:", error);

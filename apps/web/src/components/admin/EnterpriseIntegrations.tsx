@@ -37,6 +37,7 @@ import {
 import { APICredentialsManager } from "@/components/admin/APICredentialsManager";
 import { POSConnections, usePOSConnections } from "@/components/admin/POSConnections";
 import { LogSources, useLogSources } from "@/components/admin/LogSources";
+import { AutoHeal } from "@/components/admin/AutoHeal";
 import { Switch } from "@/components/ui/switch";
 import { authenticatedRequest } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
@@ -274,6 +275,9 @@ export function EnterpriseIntegrations() {
           </TabsTrigger>
           <TabsTrigger value="log-sources" className="flex items-center gap-2">
             <RadioTower className="h-4 w-4" /> Log sources
+          </TabsTrigger>
+          <TabsTrigger value="auto-heal" className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4" /> Auto-heal
           </TabsTrigger>
           <TabsTrigger value="pos" className="flex items-center gap-2">
             <ShoppingCart className="h-4 w-4" /> POS
@@ -664,6 +668,10 @@ export function EnterpriseIntegrations() {
               </form>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="auto-heal" className="space-y-4">
+          <AutoHeal />
         </TabsContent>
 
         <TabsContent value="log-sources" className="space-y-4">
