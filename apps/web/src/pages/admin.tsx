@@ -868,7 +868,7 @@ export default function AdminDashboard() {
       subtitle="System Administration & AI Model Management"
     >
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="sticky top-0 z-30 w-full grid grid-cols-5 md:grid-cols-10 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b mb-4 pt-2 pb-2 overflow-x-auto justify-start">
+        <TabsList className="sticky top-0 z-30 mb-4 flex h-auto w-full flex-wrap justify-start gap-1 border-b bg-background/95 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="roles">Roles</TabsTrigger>

@@ -133,7 +133,7 @@ export default function Sidebar({ className }: SidebarProps) {
       </div>*/}
 
       {/* Navigation */}
-      <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto">
+      <nav className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-4 py-4">
         {navigation.map((item) => {
           const Icon = item.icon;
           const isActive =
@@ -159,9 +159,9 @@ export default function Sidebar({ className }: SidebarProps) {
                     "group-hover:scale-105"
                   )}
                 />
-                <span className="flex-1 text-left">{item.name}</span>
+                <span className="min-w-0 flex-1 truncate text-left">{item.name}</span>
                 {isAiFeature && (
-                  <span className="ml-2 px-2 py-1 bg-secondary/20 text-xs rounded-md font-medium">
+                  <span className="ml-2 shrink-0 rounded-md bg-secondary/20 px-1.5 py-0.5 text-[10px] font-medium">
                     AI
                   </span>
                 )}
@@ -194,10 +194,7 @@ export default function Sidebar({ className }: SidebarProps) {
                     "group-hover:scale-105"
                   )}
                 />
-                <span className="flex-1 text-left">Admin Dashboard</span>
-                <span className="ml-2 px-2 py-1 bg-red-500/20 text-xs rounded-md font-medium">
-                  ADMIN
-                </span>
+                <span className="min-w-0 flex-1 truncate text-left">Admin Dashboard</span>
               </Button>
             </Link>
           </>
