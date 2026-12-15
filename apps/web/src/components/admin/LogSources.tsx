@@ -95,6 +95,34 @@ function setupSteps(kind: Kind, endpoint: string, token: string): { title: strin
   if (kind === "fluentbit") {
     return [
       {
+        title: "Docker host: send each container's output to Fluent Bit (keep milliseconds)",
+        code: [
+          "docker run \\",
+          "  --log-driver fluentd \\",
+          "  --log-opt fluentd-address=127.0.0.1:24224 \\",
+          "  --log-opt fluentd-sub-second-precision=true \\",
+          "  --log-opt tag={{.Name}} \\",
+          "  your-image",
+        ].join("\n"),
+      },
+      {
+        title: "Docker host: receive container logs and join stack traces into one entry",
+        code: [
+          "# If Fluent Bit itself runs in a container, publish the port only locally:",
+          "#   -p 127.0.0.1:24224:24224",
+          "[INPUT]",
+          "    Name   forward",
+          "    Listen 0.0.0.0",
+          "    Port   24224",
+          "",
+          "[FILTER]",
+          "    Name                  multiline",
+          "    Match                 *",
+          "    multiline.key_content log",
+          "    multiline.parser      java, python, go",
+        ].join("\n"),
+      },
+      {
         title: "Add this output to Fluent Bit (DaemonSet on EKS, or the agent on a Docker host)",
         code: [
           "[OUTPUT]",

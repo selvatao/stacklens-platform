@@ -143,6 +143,35 @@ const LAMBDA_REQUEST = /RequestId:\s*([0-9a-f-]{36})/;
 const LAMBDA_PLAIN = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+([\s\S]+)$/;
 
 /** One log line, which may be a Lambda runtime line or a JSON log line. */
+/**
+ * "<timestamp> <LEVEL> message", the usual plain-text format (Log4j, Python logging, winston, Go):
+ *   2026-12-15T13:30:24.844Z ERROR Payment failed
+ *   2026-12-15 13:30:24,844 [WARN] slow query
+ *   [2026-12-15 13:30:24] [error] disk full
+ *   ERROR Payment failed
+ * The level must be upper case or in brackets, so ordinary text such as "Error: x" is left alone.
+ */
+const PREFIX_TS = String.raw`(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d{1,9})?(?:Z|[+-]\d\d:?\d\d)?)`;
+const PREFIX_LEVELS = "TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|ERR|SEVERE|FATAL|CRITICAL|CRIT|ALERT|EMERG|PANIC";
+const PREFIXED_LINE = new RegExp(
+  String.raw`^(?:\[?${PREFIX_TS}\]?\s+)?(?:\[(${PREFIX_LEVELS})\]|(${PREFIX_LEVELS}))(?=[\s:|\]-])[\s:|-]*([\s\S]*)$`,
+  "i",
+);
+
+export function splitPrefix(text: string): { message: string; level?: string; timestamp?: Date } {
+  const m = PREFIXED_LINE.exec(text);
+  if (!m) return { message: text };
+  const [, ts, bracketed, bare, rest] = m;
+  if (!bracketed && bare !== bare.toUpperCase()) return { message: text };
+  if (!rest.trim()) return { message: text };
+  const when = ts ? new Date(ts.replace(",", ".").replace(" ", "T")) : undefined;
+  return {
+    message: rest,
+    level: (bracketed ?? bare).toLowerCase(),
+    timestamp: when && !Number.isNaN(when.getTime()) ? when : undefined,
+  };
+}
+
 export function fromLine(line: string): RawEvent | null {
   const trimmed = line.replace(/\s+$/, "");
   if (!trimmed.trim()) return null;
@@ -169,7 +198,8 @@ export function fromLine(line: string): RawEvent | null {
   if (plain) return { message: plain[3].trim(), timestamp: new Date(plain[1]), requestId: plain[2] };
 
   const req = LAMBDA_REQUEST.exec(trimmed);
-  return { message: trimmed, requestId: req?.[1] };
+  const p = splitPrefix(trimmed);
+  return { message: p.message, level: p.level, timestamp: p.timestamp, requestId: req?.[1] };
 }
 
 function toEvent(value: unknown): RawEvent | null {
@@ -200,10 +230,14 @@ function toEvent(value: unknown): RawEvent | null {
   if (typeof message !== "string" || !message.trim()) return null;
 
   const level = pick(value, LEVEL_KEYS);
+  const fieldLevel = typeof level === "string" ? level.toLowerCase() : typeof level === "number" ? pinoLevel(level) : undefined;
+  // No level field (a container's plain-text output in Fluent Bit's "log"): read it from the line itself.
+  // The line's own timestamp is also more precise than the shipper's.
+  const p = fieldLevel ? { message } : splitPrefix(message);
   return {
-    message: message.replace(/\s+$/, ""),
-    timestamp: toDate(pick(value, TIME_KEYS)),
-    level: typeof level === "string" ? level.toLowerCase() : typeof level === "number" ? pinoLevel(level) : undefined,
+    message: p.message.replace(/\s+$/, ""),
+    timestamp: p.timestamp ?? toDate(pick(value, TIME_KEYS)),
+    level: fieldLevel ?? p.level,
     service: serviceOf(value),
     logGroup: typeof value.logGroup === "string" ? value.logGroup : undefined,
     logStream: typeof value.logStream === "string" ? value.logStream : undefined,
@@ -213,7 +247,8 @@ function toEvent(value: unknown): RawEvent | null {
 
 function serviceOf(v: Record<string, any>): string | undefined {
   const k8s = isObject(v.kubernetes) ? str(v.kubernetes.container_name) ?? str(v.kubernetes.pod_name) : undefined;
-  return k8s ?? str(pick(v, SERVICE_KEYS));
+  // Docker's log driver names containers "/checkout-app".
+  return (k8s ?? str(pick(v, SERVICE_KEYS)))?.replace(/^\/+/, "") || undefined;
 }
 
 /** pino / bunyan numeric levels. */
