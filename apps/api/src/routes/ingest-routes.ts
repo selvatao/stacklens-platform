@@ -15,12 +15,14 @@ import {
   SOURCE_KINDS,
   updateSource,
 } from "../services/ingest/ingest-service.js";
+import { matches, recent, subscribe, type LiveLevel, type LiveLine, type TailFilter } from "../services/ingest/live-tail.js";
 
 /**
  * Log intake for CloudWatch (via Firehose or a forwarder Lambda), Fluent Bit, Vector and other shippers.
  *
  *   POST /api/ingest/logs           source token in X-Amz-Firehose-Access-Key, Authorization: Bearer, or X-StackLens-Token
  *   GET/POST/PATCH/DELETE /api/ingest/sources   admin only: manage sources and their tokens
+ *   GET /api/ingest/live            signed-in users: live tail of received lines (server-sent events)
  *
  * The global JSON parser and the per-IP API rate limit skip /api/ingest/logs (see index.ts): this route
  * reads the raw body itself (gzip allowed) and limits each source by events per minute instead.
@@ -156,6 +158,73 @@ router.delete("/sources/:id", ...admin, async (req, res) => {
   } catch (err) {
     fail(res, err);
   }
+});
+
+const LIVE_LEVELS: LiveLevel[] = ["debug", "info", "warn", "error", "fatal"];
+const FLUSH_MS = 500;
+const MAX_PER_FLUSH = 250;
+const MAX_QUEUE = 2000;
+
+/**
+ * Live tail as server-sent events. The page reads it with fetch (not EventSource) so the session token
+ * goes in the Authorization header rather than the URL. Messages:
+ *   {type:"hello", sources, lines}   recent buffered lines on connect
+ *   {type:"lines", lines}            new lines, at most MAX_PER_FLUSH per FLUSH_MS
+ *   {type:"dropped", count}          lines this viewer could not keep up with
+ *   {type:"ping"}                    keep-alive
+ */
+router.get("/live", verifyToken, async (req, res) => {
+  const filter: TailFilter = {};
+  const sid = Number(req.query.source);
+  if (Number.isInteger(sid) && sid > 0) filter.sourceId = sid;
+  const lvl = String(req.query.level || "");
+  if ((LIVE_LEVELS as string[]).includes(lvl)) filter.minLevel = lvl as LiveLevel;
+
+  let sources: unknown[] = [];
+  try {
+    sources = (await listSources()).map((s: any) => ({
+      id: s.id, name: s.name, kind: s.kind, isActive: s.isActive, lastSeenAt: s.lastSeenAt,
+    }));
+  } catch (err) {
+    console.error("[ingest] live: could not list sources:", err);
+  }
+
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  req.socket.setTimeout(0);
+
+  const send = (msg: unknown) => res.write(`data: ${JSON.stringify(msg)}\n\n`);
+  send({ type: "hello", sources, lines: recent(filter) });
+
+  let queue: LiveLine[] = [];
+  let dropped = 0;
+  const unsubscribe = subscribe((lines) => {
+    for (const l of lines) if (matches(l, filter)) queue.push(l);
+    if (queue.length > MAX_QUEUE) {
+      dropped += queue.length - MAX_QUEUE;
+      queue = queue.slice(queue.length - MAX_QUEUE);
+    }
+  });
+  const flush = setInterval(() => {
+    if (dropped > 0) {
+      send({ type: "dropped", count: dropped });
+      dropped = 0;
+    }
+    if (queue.length === 0) return;
+    const batch = queue.splice(0, MAX_PER_FLUSH);
+    send({ type: "lines", lines: batch });
+  }, FLUSH_MS);
+  const ping = setInterval(() => send({ type: "ping", t: Date.now() }), 20000);
+
+  req.on("close", () => {
+    clearInterval(flush);
+    clearInterval(ping);
+    unsubscribe();
+  });
 });
 
 export default router;

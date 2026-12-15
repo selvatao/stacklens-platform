@@ -4,6 +4,7 @@ import { storage } from "../../database/database-storage.js";
 import { LogParser } from "../log-parser.js";
 import { logWatcher } from "../log-watcher.js";
 import { classify, type ClassifiedError, type LineParser, type MinLevel } from "./classify.js";
+import { publish, type LiveOutcome } from "./live-tail.js";
 import type { DecodedBody } from "./decode.js";
 
 export const SOURCE_KINDS = ["cloudwatch", "fluentbit", "generic"] as const;
@@ -193,13 +194,21 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
   const parser = await getParser();
   const now = Date.now();
   const errors: ClassifiedError[] = [];
+  const errorIndex: number[] = [];
+  const outcomes = new Map<number, LiveOutcome>();
   let repeats = 0;
-  for (const ev of events) {
+  events.forEach((ev, i) => {
     const c = classify(ev, parser, source.minLevel);
-    if (!c) continue;
-    if (isRepeat(source.id, c.fingerprint, now)) repeats++;
-    else errors.push(c);
-  }
+    if (!c) return;
+    if (isRepeat(source.id, c.fingerprint, now)) {
+      repeats++;
+      outcomes.set(i, { severity: c.severity, stored: "repeat" });
+    } else {
+      errors.push(c);
+      errorIndex.push(i);
+      outcomes.set(i, { severity: c.severity, stored: "stored" });
+    }
+  });
 
   // Reserve line numbers and update the counters in one statement.
   const { rows } = await pool.query(
@@ -226,6 +235,10 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
       })) as any,
     );
     await updateFileTotals(source.logFileId, errors);
+    stored.forEach((row: any, i: number) => {
+      const o = outcomes.get(errorIndex[i]);
+      if (o) o.errorId = row.id;
+    });
 
     // Same event the file watcher sends: the Real-time page and the KPI analytics pick it up.
     stored.slice(0, MAX_LIVE_EVENTS).forEach((row: any, i: number) => {
@@ -246,6 +259,9 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
       });
     });
   }
+
+  // Every line, not only errors, goes to the live view on the Real-time page (memory only).
+  publish({ id: source.id, name: source.name }, events, outcomes);
 
   return {
     received: events.length,

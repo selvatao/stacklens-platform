@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import AdaptiveLayout from "@/components/adaptive-layout";
 import StatsCard from "@/components/stats-card";
 import AlertDetailsModal from "@/components/alert-details-modal";
+import LiveLogs from "@/components/realtime/LiveLogs";
 import { Line, Bar } from "react-chartjs-2";
 import {
   Chart as ChartJS,
@@ -423,6 +424,9 @@ export default function Realtime() {
             </Button>
           </div>
         </div>
+
+        {/* Live log tail from /api/ingest/logs sources */}
+        <LiveLogs />
 
         {/* Error Simulation Card */}
         <Card className="border-l-4 border-l-purple-500 bg-gradient-to-br from-purple-50/50 to-indigo-50/50 dark:from-purple-950/20 dark:to-indigo-950/20">
