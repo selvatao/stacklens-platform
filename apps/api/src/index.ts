@@ -7,6 +7,12 @@ import multer from "multer";
 import { z } from "zod";
 import { registerRoutes } from "./routes/main-routes.js";
 import { bootstrapAdmin } from "./database/bootstrap-admin.js";
+
+// Without JWT_SECRET sessions are signed with a fixed, published value, so anyone could forge one.
+if (process.env.NODE_ENV?.trim() === "production" && !process.env.JWT_SECRET?.trim()) {
+  console.error("❌ JWT_SECRET is not set. Refusing to start in production.");
+  process.exit(1);
+}
 import enhancedMlRoutes from "./routes/enhanced-ml-training.js";
 import authRoutes from "./routes/auth-routes.js";
 import jiraRoutes from "./routes/jira-routes.js";

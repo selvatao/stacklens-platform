@@ -8,7 +8,7 @@ services:
     runtime: node
     region: singapore
     # "free" sleeps after 15 min without traffic; "starter" stays up. Run one instance only:
-    # rate limits and the remote desktop relay keep state in memory.
+    # rate limits and the incident jobs keep state in memory.
     plan: free
     # pnpm 10, the version that wrote pnpm-lock.yaml. Don't set NODE_ENV=production here: the
     # build needs devDependencies (vite, esbuild); `pnpm start` sets it for the server.
@@ -34,8 +34,22 @@ services:
         sync: false
       - key: STACKLENS_ADMIN_PASSWORD
         sync: false
-      # The service's own address (https://<name>.onrender.com), used in alert links.
-      - key: STACKLENS_PUBLIC_URL
+      # Signs sign-in sessions. Render makes a random value; without one anyone could forge a session.
+      - key: JWT_SECRET
+        generateValue: true
+      # Encrypts AI keys saved on the "AI providers" page: 64 hex characters, made with
+      #   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+      # Keep it: changing it makes the saved keys unreadable.
+      - key: ENCRYPTION_KEY
+        sync: false
+      # AI is used only when someone clicks an AI button (no background AI by default).
+      - key: GEMINI_API_KEY
+        sync: false
+      # The service's own address (https://<name>.onrender.com), used in Slack alert links.
+      - key: STACKLENS_URL
+        sync: false
+      # Optional: Slack incoming webhook for new-incident alerts. Leave empty for no alerts.
+      - key: SLACK_WEBHOOK_URL
         sync: false
 
 databases:
