@@ -42,7 +42,7 @@ export async function buildErrorContext(errorId: number, message: string): Promi
 
   try {
     const { rows } = await pool.query(
-      `SELECT e.occurrences, e.created_at, e.last_seen_at, e.fingerprint, s.name AS source_name, s.kind AS source_kind
+      `SELECT e.occurrences, e.created_at, e.last_seen_at, e.fingerprint, e.service, s.name AS source_name, s.kind AS source_kind
          FROM error_logs e LEFT JOIN ingest_sources s ON s.log_file_id = e.file_id
         WHERE e.id = $1`,
       [errorId],
@@ -54,8 +54,8 @@ export async function buildErrorContext(errorId: number, message: string): Promi
       ctx.lastSeen = iso(row.last_seen_at) ?? ctx.firstSeen;
       if (row.source_name) {
         ctx.source = { name: row.source_name, kind: row.source_kind, label: KIND_LABELS[row.source_kind] ?? row.source_kind };
-        // Log-source fingerprints are "service|errorType|message shape".
-        const service = typeof row.fingerprint === "string" ? row.fingerprint.split("|")[0] : "";
+        // Stored since the service column was added; older rows: fingerprints are "service|errorType|message shape".
+        const service = row.service || (typeof row.fingerprint === "string" ? row.fingerprint.split("|")[0] : "");
         if (service) ctx.service = service;
       }
     }

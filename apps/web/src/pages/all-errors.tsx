@@ -38,6 +38,7 @@ interface ErrorLog {
   mlPrediction?: any;
   storeNumber?: string | null;
   kioskNumber?: string | null;
+  service?: string | null;
   /** Errors from log sources: how often it recurred, and when last. */
   occurrences?: number;
   lastSeenAt?: string | null;
@@ -140,6 +141,7 @@ const transformErrorLog = (apiError: any): ErrorLog => {
     kioskNumber: apiError.kioskNumber || null,
     occurrences: Number(apiError.occurrences) || 1,
     lastSeenAt: apiError.lastSeenAt ?? null,
+    service: apiError.service ?? null,
   };
 };
 
@@ -156,6 +158,7 @@ const getUrlParams = () => {
     userFilter: params.get("userFilter")?.split(",").filter(Boolean) || [],
     storeFilter: params.get("storeFilter")?.split(",").filter(Boolean) || [],
     kioskFilter: params.get("kioskFilter")?.split(",").filter(Boolean) || [],
+    serviceFilter: params.get("service")?.split(",").filter(Boolean) || [],
   };
 };
 
@@ -171,6 +174,7 @@ const updateUrlParams = (params: Record<string, any>) => {
   if (params.userFilter.length > 0) searchParams.set("userFilter", params.userFilter.join(","));
   if (params.storeFilter.length > 0) searchParams.set("storeFilter", params.storeFilter.join(","));
   if (params.kioskFilter.length > 0) searchParams.set("kioskFilter", params.kioskFilter.join(","));
+  if (params.serviceFilter?.length > 0) searchParams.set("service", params.serviceFilter.join(","));
 
   const newUrl = `${window.location.pathname}${searchParams.toString() ? '?' + searchParams.toString() : ''}`;
   window.history.replaceState({}, '', newUrl);
@@ -192,6 +196,7 @@ export default function AllErrors() {
   const [userFilter, setUserFilter] = useState<string[]>(initialParams.userFilter);
   const [storeFilter, setStoreFilter] = useState<string[]>(initialParams.storeFilter);
   const [kioskFilter, setKioskFilter] = useState<string[]>(initialParams.kioskFilter);
+  const [serviceFilter, setServiceFilter] = useState<string[]>(initialParams.serviceFilter);
   const [selectedError, setSelectedError] = useState<ErrorLog | null>(null);
   const [showAnalysisModal, setShowAnalysisModal] = useState(false);
   const [showAISuggestionModal, setShowAISuggestionModal] = useState(false);
@@ -236,9 +241,10 @@ export default function AllErrors() {
       errorType: errorTypeFilter,
       userFilter,
       storeFilter,
-      kioskFilter
+      kioskFilter,
+      serviceFilter
     });
-  }, [page, limit, severity, debouncedSearchQuery, fileFilter, errorTypeFilter, userFilter, storeFilter, kioskFilter]);
+  }, [page, limit, severity, debouncedSearchQuery, fileFilter, errorTypeFilter, userFilter, storeFilter, kioskFilter, serviceFilter]);
 
   const {
     data: errorsData,
@@ -258,6 +264,7 @@ export default function AllErrors() {
         userId: userFilter,
         storeFilter,
         kioskFilter,
+        serviceFilter,
       },
     ],
     queryFn: async (): Promise<ErrorsResponse> => {
@@ -297,6 +304,9 @@ export default function AllErrors() {
       }
       if (kioskFilter && kioskFilter.length > 0) {
         params.append("kioskNumber", kioskFilter.join(","));
+      }
+      if (serviceFilter.length > 0) {
+        params.append("service", serviceFilter.join(","));
       }
 
       try {
@@ -364,6 +374,15 @@ export default function AllErrors() {
     },
   });
 
+  // Services / containers of errors from log sources, for the Service filter
+  const { data: services } = useQuery<{ service: string; count: number }[]>({
+    queryKey: ["/api/errors/services"],
+    queryFn: async () => {
+      const data = await authenticatedRequest("GET", "/api/errors/services");
+      return Array.isArray(data?.services) ? data.services : [];
+    },
+  });
+
   // Get stores for store filter dropdown
   const { data: stores } = useQuery({
     queryKey: ["/api/stores"],
@@ -414,6 +433,11 @@ export default function AllErrors() {
 
   const handleFileFilter = (newFileFilter: string[]) => {
     setFileFilter(newFileFilter);
+    setPage(1);
+  };
+
+  const handleServiceFilter = (newServiceFilter: string[]) => {
+    setServiceFilter(newServiceFilter);
     setPage(1);
   };
 
@@ -482,6 +506,9 @@ export default function AllErrors() {
       }
       if (fileFilter && fileFilter.length > 0) {
         exportParams.append("fileFilter", fileFilter.join(","));
+      }
+      if (serviceFilter.length > 0) {
+        exportParams.append("service", serviceFilter.join(","));
       }
       if (errorTypeFilter && errorTypeFilter !== "all") {
         exportParams.append("errorType", errorTypeFilter);
@@ -635,8 +662,8 @@ export default function AllErrors() {
             </form>
           </div>
 
-          {/* Row 2: User, Store, Kiosk, File Name */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Row 2: User, Store, Kiosk, File Name, Service */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
             {isAdmin && (
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-muted-foreground">User</label>
@@ -723,6 +750,19 @@ export default function AllErrors() {
                 searchPlaceholder="Search files..."
                 className="w-full"
                 disabled={!files || files.length === 0}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-muted-foreground">Service</label>
+              <MultiSelectDropdown
+                options={(services || []).map((s) => ({ id: s.service, label: `${s.service} (${s.count})`, value: s.service }))}
+                selectedValues={serviceFilter}
+                onSelectionChange={handleServiceFilter}
+                placeholder={services && services.length > 0 ? "All Services" : "No services yet"}
+                searchPlaceholder="Search services..."
+                className="w-full"
+                disabled={!services || services.length === 0}
               />
             </div>
           </div>

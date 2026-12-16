@@ -254,16 +254,17 @@ async function findRecurring(fileId: number, fingerprints: string[]): Promise<Ma
 }
 
 /** Adds occurrences to rows already saved, or sets them on rows just saved, and marks them seen now. */
-async function recordOccurrences(updates: { id: number; add: number; fingerprint: string }[], fresh: boolean) {
+async function recordOccurrences(updates: { id: number; add: number; fingerprint: string; service?: string }[], fresh: boolean) {
   if (updates.length === 0) return;
   await pool.query(
     `UPDATE error_logs e SET
         occurrences = ${fresh ? "v.n" : "e.occurrences + v.n"},
         fingerprint = v.fp,
+        service = COALESCE(NULLIF(v.svc, ''), e.service),
         last_seen_at = NOW()
-      FROM unnest($1::int[], $2::int[], $3::text[]) AS v(id, n, fp)
+      FROM unnest($1::int[], $2::int[], $3::text[], $4::text[]) AS v(id, n, fp, svc)
       WHERE e.id = v.id`,
-    [updates.map((u) => u.id), updates.map((u) => u.add), updates.map((u) => u.fingerprint)],
+    [updates.map((u) => u.id), updates.map((u) => u.add), updates.map((u) => u.fingerprint), updates.map((u) => u.service ?? "")],
   );
 }
 
@@ -323,7 +324,12 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
         })) as any,
       );
       await recordOccurrences(
-        stored.map((row: any, i: number) => ({ id: row.id, add: fresh[i].indexes.length, fingerprint: fresh[i].error.fingerprint })),
+        stored.map((row: any, i: number) => ({
+          id: row.id,
+          add: fresh[i].indexes.length,
+          fingerprint: fresh[i].error.fingerprint,
+          service: fresh[i].error.service,
+        })),
         true,
       );
       await updateFileTotals(source.logFileId, fresh.map((g) => g.error));

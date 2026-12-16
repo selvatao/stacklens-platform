@@ -227,6 +227,11 @@ const COMPATIBILITY_STATEMENTS = [
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS occurrences INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP`,
   `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS fingerprint TEXT`,
+  // The service / container a log-source error came from, for filtering. Fingerprints start with it.
+  `ALTER TABLE error_logs ADD COLUMN IF NOT EXISTS service TEXT`,
+  `UPDATE error_logs SET service = NULLIF(split_part(fingerprint, '|', 1), '')
+     WHERE service IS NULL AND fingerprint IS NOT NULL AND split_part(fingerprint, '|', 1) <> ''`,
+  `CREATE INDEX IF NOT EXISTS idx_error_logs_service ON error_logs (service) WHERE service IS NOT NULL`,
   // Auto-heal: runners near the workloads, runbooks that map errors to allowed actions, and the actions taken.
   `
     CREATE TABLE IF NOT EXISTS heal_runners (

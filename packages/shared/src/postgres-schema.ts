@@ -82,6 +82,8 @@ export const errorLogs = pgTable("error_logs", {
     occurrences: integer("occurrences").notNull().default(1),
     lastSeenAt: timestamp("last_seen_at"),
     fingerprint: text("fingerprint"),
+    // Log-source errors only: the service or container that logged it.
+    service: text("service"),
 });
 
 // Log sources that push lines to POST /api/ingest/logs (CloudWatch via Firehose, Fluent Bit, ...).

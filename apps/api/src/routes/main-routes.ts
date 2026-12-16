@@ -763,6 +763,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Services / containers that have log-source errors, for the All Errors filter.
+  // Registered before /api/errors/:id so "services" is not taken for an id.
+  app.get("/api/errors/services", requireAuth, async (_req: any, res) => {
+    try {
+      const rows = await db
+        .select({ service: errorLogs.service, count: sql<number>`count(*)::int` })
+        .from(errorLogs)
+        .where(sql`${errorLogs.service} IS NOT NULL`)
+        .groupBy(errorLogs.service)
+        .orderBy(errorLogs.service);
+      res.json({ services: rows });
+    } catch (error) {
+      console.error("Failed to list services:", error);
+      res.status(500).json({ message: "Failed to list services" });
+    }
+  });
+
   // What fixed this kind of error before, and whether this one is resolved.
   app.get("/api/errors/:id/past-fixes", requireAuth, async (req: any, res) => {
     try {
@@ -8418,6 +8435,7 @@ Format as JSON with the following structure:
       const storeNumber = (req.query.storeNumber || req.query.store) as string;
       const kioskNumber = req.query.kioskNumber as string;
       const fileFilter = req.query.fileFilter as string;
+      const serviceFilter = req.query.service as string;
       const userId = req.query.userId as string;
       const resolved = req.query.resolved;
       const includeTraining = req.query.includeTraining === "true";
@@ -8470,6 +8488,14 @@ Format as JSON with the following structure:
         }
       }
 
+      // Service / container of log-source errors (comma-separated for several).
+      if (serviceFilter && serviceFilter !== "all") {
+        const services = serviceFilter.split(",").map((s) => s.trim()).filter(Boolean);
+        if (services.length > 0) {
+          conditions.push(inArray(errorLogs.service, services));
+        }
+      }
+
       if (userId && userId !== "all") {
         // Admin can filter by specific users, non-admin cannot override their own filter
         if (isAdmin) {
@@ -8489,7 +8515,8 @@ Format as JSON with the following structure:
         // 1. Direct message and error type search (existing)
         searchConditions.push(
           like(errorLogs.message, `%${search}%`),
-          like(errorLogs.errorType, `%${search}%`)
+          like(errorLogs.errorType, `%${search}%`),
+          ilike(errorLogs.service, `%${search}%`)
         );
 
         // 2. Store/Kiosk number search
@@ -8544,6 +8571,7 @@ Format as JSON with the following structure:
             createdAt: errorLogs.createdAt,
             occurrences: errorLogs.occurrences,
             lastSeenAt: errorLogs.lastSeenAt,
+            service: errorLogs.service,
             filename: logFiles.originalName,
           })
           .from(errorLogs)

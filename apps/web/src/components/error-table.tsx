@@ -29,6 +29,8 @@ interface ErrorLog {
   /** Errors from log sources: how often it recurred, and when last. */
   occurrences?: number;
   lastSeenAt?: string | null;
+  /** Errors from log sources: the service or container that logged it. */
+  service?: string | null;
 }
 
 interface ErrorTableProps {
@@ -156,6 +158,11 @@ export default function ErrorTable({
               <TableCell className="font-medium">{error.errorType}</TableCell>
               <TableCell className="max-w-md">
                 <div className="flex min-w-0 items-center gap-2">
+                  {error.service && (
+                    <Badge variant="secondary" className="shrink-0 font-mono text-xs font-normal" title={`Service: ${error.service}`}>
+                      {error.service}
+                    </Badge>
+                  )}
                   <div className="min-w-0 truncate" title={error.message}>
                     {truncateMessage(error.message)}
                   </div>

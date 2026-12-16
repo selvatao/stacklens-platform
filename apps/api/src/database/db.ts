@@ -33,6 +33,14 @@ const poolMax = Math.min(parseInt(process.env.DB_POOL_MAX || '2'), 5);
 
 console.log(`🔌 DB Pool: max=${poolMax} connections (Supabase free tier safe)`);
 
+// Times live in "timestamp without time zone" columns as UTC: the database session runs in UTC and drizzle
+// reads and writes them as UTC. Plain pg queries used the server's local zone instead, which put times
+// hours off wherever the server is not on UTC (e.g. a laptop in IST). Make them use UTC too.
+pg.defaults.parseInputDatesAsUTC = true;
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMP, (value: string) =>
+  /^\d{4}-\d{2}-\d{2}[ T]\d/.test(value) ? new Date(`${value.replace(" ", "T")}Z`) : (value as unknown as Date),
+);
+
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   max: poolMax,
