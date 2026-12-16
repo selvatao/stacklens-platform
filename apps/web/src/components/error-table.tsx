@@ -159,11 +159,6 @@ export default function ErrorTable({
               <TableCell className="font-medium">{error.errorType}</TableCell>
               <TableCell className="max-w-md">
                 <div className="flex min-w-0 items-center gap-2">
-                  {error.service && (
-                    <Badge variant="secondary" className="shrink-0 font-mono text-xs font-normal" title={`Service: ${error.service}`}>
-                      {error.service}
-                    </Badge>
-                  )}
                   <div className="min-w-0 truncate" title={error.message}>
                     {truncateMessage(error.message)}
                   </div>
@@ -177,6 +172,16 @@ export default function ErrorTable({
                     </Badge>
                   )}
                 </div>
+                {/* The service sits under the message so the row stays narrow. */}
+                {error.service && (
+                  <Badge
+                    variant="secondary"
+                    className="mt-1 max-w-full truncate font-mono text-xs font-normal"
+                    title={`Service: ${error.service}`}
+                  >
+                    {error.service}
+                  </Badge>
+                )}
               </TableCell>
               <TableCell>
                 <div className="flex items-center space-x-2">
