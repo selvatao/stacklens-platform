@@ -307,6 +307,11 @@ const COMPATIBILITY_STATEMENTS = [
     )
   `,
   `CREATE INDEX IF NOT EXISTS log_incidents_status_idx ON log_incidents (status, last_seen_at DESC)`,
+  // Slack alerts: when the incident was first announced, how many errors it had then, and the last update.
+  `ALTER TABLE log_incidents ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ`,
+  `ALTER TABLE log_incidents ADD COLUMN IF NOT EXISTS alerted_members INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE log_incidents ADD COLUMN IF NOT EXISTS last_alert_at TIMESTAMPTZ`,
+  `ALTER TABLE log_incidents ADD COLUMN IF NOT EXISTS end_alerted BOOLEAN NOT NULL DEFAULT FALSE`,
   `
     CREATE TABLE IF NOT EXISTS log_incident_errors (
       incident_id INTEGER NOT NULL REFERENCES log_incidents(id) ON DELETE CASCADE,

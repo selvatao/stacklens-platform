@@ -135,7 +135,12 @@ export async function trackIncidents(touches: IncidentTouch[]): Promise<number[]
       );
     }
     await client.query("COMMIT");
-    return [...byIncident.keys()];
+    const ids = [...byIncident.keys()];
+    // Slack alerts run after the data is saved, and never hold up intake.
+    import("./incident-alerts.js")
+      .then(({ alertIncidents }) => alertIncidents(ids))
+      .catch((err) => console.warn("[incidents] alert failed:", err?.message ?? err));
+    return ids;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
@@ -147,12 +152,17 @@ export async function trackIncidents(touches: IncidentTouch[]): Promise<number[]
 /** Marks incidents ended once none of their errors has occurred for the quiet period. */
 export async function endQuietIncidents(): Promise<number> {
   const { quietMinutes } = settings();
-  const { rowCount } = await pool.query(
+  const { rows } = await pool.query(
     `UPDATE log_incidents SET status = 'ended', ended_at = last_seen_at
-      WHERE status = 'ongoing' AND last_seen_at < NOW() - make_interval(mins => $1)`,
+      WHERE status = 'ongoing' AND last_seen_at < NOW() - make_interval(mins => $1)
+      RETURNING id`,
     [quietMinutes],
   );
-  return rowCount ?? 0;
+  if (rows.length) {
+    const { alertIncidentClosed } = await import("./incident-alerts.js");
+    for (const r of rows) await alertIncidentClosed(r.id, "ended").catch((err) => console.warn("[incidents] alert failed:", err?.message));
+  }
+  return rows.length;
 }
 
 export function startIncidentJob(intervalMs = 60_000) {
@@ -321,6 +331,9 @@ export async function resolveIncident(id: number, userId: number | undefined, no
       WHERE resolved IS NOT TRUE AND id IN (SELECT error_log_id FROM log_incident_errors WHERE incident_id = $1)`,
     [id, userId ?? null, new Date(), `Resolved with incident #${id}: ${text}`],
   );
+  import("./incident-alerts.js")
+    .then(({ alertIncidentClosed }) => alertIncidentClosed(id, "resolved"))
+    .catch((err) => console.warn("[incidents] alert failed:", err?.message ?? err));
   return getIncident(id);
 }
 
