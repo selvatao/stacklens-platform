@@ -157,6 +157,17 @@ function isTrainingKnowledgeFile(file: any): boolean {
 }
 
 // Admin permission check middleware
+/** Fields a signed-in user may change on an error with PATCH /api/errors/:id. Anything else is refused. */
+export const errorPatchSchema = z
+  .object({
+    severity: z.enum(["low", "medium", "high", "critical"], { message: "Severity must be low, medium, high or critical" }).optional(),
+    resolved: z.boolean().optional(),
+    resolutionNote: z.string().trim().max(2000, "Keep the note under 2000 characters").optional(),
+    dedupKey: z.string().max(255).optional(),
+    pagerDutyDedupKey: z.string().max(255).optional(),
+  })
+  .strict();
+
 const requireAdmin = async (req: any, res: any, next: any) => {
   if (
     !req.user ||
@@ -8303,24 +8314,35 @@ Format as JSON with the following structure:
       const id = parseInt(req.params.id);
       if (isNaN(id)) return res.status(400).json({ error: "Invalid ID" });
 
-      const { dedupKey, pagerDutyDedupKey, ...updates } = req.body;
-
-      if (updates.severity) {
-        const validSeverities = ['low', 'medium', 'high', 'critical'];
-        if (!validSeverities.includes(updates.severity)) {
-          return res.status(400).json({ error: "Invalid severity" });
-        }
+      // Only these fields may be changed here; who resolved it and when are set by the server.
+      const parsed = errorPatchSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        const issue = parsed.error.errors[0];
+        const message =
+          issue?.code === "unrecognized_keys"
+            ? `These fields cannot be changed: ${issue.keys.join(", ")}`
+            : issue?.message ?? "Invalid request";
+        return res.status(400).json({ error: message, message });
+      }
+      const { dedupKey, pagerDutyDedupKey, ...body } = parsed.data;
+      if (Object.keys(body).length === 0) {
+        return res.status(400).json({ error: "Nothing to change", message: "Nothing to change" });
       }
 
-      if (updates.resolved === true && !updates.resolvedAt) {
+      const updates: Record<string, unknown> = { ...body };
+      if (body.resolved === true) {
         updates.resolvedAt = new Date();
-        updates.resolvedBy = req.user?.id;
+        updates.resolvedBy = req.user?.id ?? null;
+      } else if (body.resolved === false) {
+        updates.resolvedAt = null;
+        updates.resolvedBy = null;
+        updates.resolutionNote = null;
       }
 
-      const updated = await storage.updateErrorLog(id, updates);
+      const updated = await storage.updateErrorLog(id, updates as any);
       if (!updated) return res.status(404).json({ error: "Error not found" });
 
-      if (updates.resolved === true && (dedupKey || pagerDutyDedupKey)) {
+      if (body.resolved === true && (dedupKey || pagerDutyDedupKey)) {
         await errorAutomation.resolvePagerDutyIncident(dedupKey || pagerDutyDedupKey, req.user?.id);
       }
 
@@ -8331,8 +8353,8 @@ Format as JSON with the following structure:
     }
   });
 
-  // Delete error
-  app.delete("/api/errors/:id", requireAuth, async (req: any, res: any) => {
+  // Delete error (admins only: it removes the record for everyone)
+  app.delete("/api/errors/:id", requireAuth, requireAdmin, async (req: any, res: any) => {
     try {
       const id = parseInt(req.params.id);
       if (isNaN(id)) return res.status(400).json({ error: "Invalid ID" });
@@ -8369,11 +8391,17 @@ Format as JSON with the following structure:
           continue;
         }
 
+        // Only the fields that describe the error itself; AI results, resolution and counts are never taken from input.
         const newErr = await storage.createErrorLog({
-          ...err,
+          message: String(err.message).slice(0, 2000),
+          severity: err.severity,
+          errorType: String(err.errorType).slice(0, 100),
+          pattern: typeof err.pattern === "string" ? err.pattern.slice(0, 500) : null,
+          storeNumber: typeof err.storeNumber === "string" ? err.storeNumber.slice(0, 50) : null,
+          kioskNumber: typeof err.kioskNumber === "string" ? err.kioskNumber.slice(0, 50) : null,
           fileId: null, // null if no file associated
-          lineNumber: err.lineNumber || 0, // Default to 0 if not provided
-          fullText: err.fullText || err.message || "", // Default to message or empty string
+          lineNumber: Number.isInteger(err.lineNumber) && err.lineNumber > 0 ? err.lineNumber : 0,
+          fullText: String(err.fullText || err.message || "").slice(0, 8000),
           timestamp: new Date(),
           resolved: false,
           createdAt: new Date()
