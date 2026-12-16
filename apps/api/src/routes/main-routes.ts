@@ -21,7 +21,7 @@ import { FeatureEngineer } from "../services/feature-engineer.js";
 import { ExcelTrainingDataProcessor } from "../services/excel-processor.js";
 import { EnhancedMLTrainingService } from "../services/enhanced-ml-training.js";
 import { backgroundJobProcessor } from "../processors/background-processor.js";
-import { verifyFirebaseToken, syncFirebaseUser } from "../services/auth/firebase-auth.js";
+import { verifyFirebaseToken, syncFirebaseUser, decodeTestToken } from "../services/auth/firebase-auth.js";
 import { microservicesProxy } from "../services/microservices-proxy.js";
 import { enhancedMicroservicesProxy } from "../services/enhanced-microservices-proxy.js";
 import { z } from "zod";
@@ -381,28 +381,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Try to verify Firebase token
       let firebaseUser = await verifyFirebaseToken(idToken);
 
-      // If verification returned null, try to decode as mock token
-      if (!firebaseUser) {
-        try {
-          const parts = idToken.split('.');
-          if (parts.length === 3) {
-            const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
-
-            // Check if this looks like a valid mock token (has required fields)
-            if (payload.email && (payload.user_id || payload.sub)) {
-              firebaseUser = {
-                uid: payload.user_id || payload.sub,
-                email: payload.email,
-                displayName: payload.name || 'Test User',
-                photoURL: payload.picture
-              };
-              console.log('✅ Using mock token for user:', firebaseUser.email);
-            }
-          }
-        } catch (decodeError) {
-          // Ignore decode errors
-        }
-      }
+      // Unverified (mock) tokens are accepted only by the automated tests (NODE_ENV=test).
+      if (!firebaseUser) firebaseUser = decodeTestToken(idToken);
 
       if (!firebaseUser) {
         return res.status(401).json({ message: "Invalid Firebase token" });
@@ -435,28 +415,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let firebaseUser = await verifyFirebaseToken(idToken);
 
-      // If verification returned null, try to decode as mock token
-      if (!firebaseUser) {
-        try {
-          const parts = idToken.split('.');
-          if (parts.length === 3) {
-            const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
-
-            // Check if this looks like a valid mock token (has required fields)
-            if (payload.email && (payload.user_id || payload.sub)) {
-              firebaseUser = {
-                uid: payload.user_id || payload.sub,
-                email: payload.email,
-                displayName: payload.name || 'Test User',
-                photoURL: payload.picture
-              };
-              console.log('✅ Using mock token for user:', firebaseUser.email);
-            }
-          }
-        } catch (decodeError) {
-          // Ignore decode errors
-        }
-      }
+      // Unverified (mock) tokens are accepted only by the automated tests (NODE_ENV=test).
+      if (!firebaseUser) firebaseUser = decodeTestToken(idToken);
 
       if (!firebaseUser) {
         return res.status(401).json({ message: "Invalid Firebase token" });
@@ -491,30 +451,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let firebaseUser = await verifyFirebaseToken(idToken);
       console.log(`[DEBUG] verifyFirebaseToken result:`, firebaseUser);
 
-      // If verification returned null, try to decode as mock token
-      if (!firebaseUser) {
-        console.log('[DEBUG] Firebase token verification failed, attempting mock token decode');
-        try {
-          const parts = idToken.split('.');
-          if (parts.length === 3) {
-            const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
-
-            // Check if this looks like a valid mock token (has required fields)
-            if (payload.email && (payload.user_id || payload.sub)) {
-              firebaseUser = {
-                uid: payload.user_id || payload.sub,
-                email: payload.email,
-                displayName: payload.name || 'Test User',
-                photoURL: payload.picture
-              };
-              console.log('✅ Using mock token for user:', firebaseUser.email);
-            }
-          }
-        } catch (decodeError) {
-          // Ignore decode errors
-          console.log('[DEBUG] Mock token decode error:', decodeError);
-        }
-      }
+      // Unverified (mock) tokens are accepted only by the automated tests (NODE_ENV=test).
+      if (!firebaseUser) firebaseUser = decodeTestToken(idToken);
 
       if (!firebaseUser) {
         console.log('[DEBUG] Final Firebase user check failed');

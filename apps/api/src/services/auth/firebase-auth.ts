@@ -24,12 +24,41 @@ export interface FirebaseUser {
   photoURL?: string;
 }
 
+/**
+ * Only the automated tests (NODE_ENV=test) may sign in with tokens that are not checked by Firebase, or become
+ * admin through the test e-mail addresses. Anywhere else these would let anyone sign in as any user.
+ */
+export function isTestMode(): boolean {
+  return process.env.NODE_ENV?.trim() === "test";
+}
+
+const TEST_ADMIN_EMAILS = ["test@stacklens.app", "test@example.com"];
+
+/** Reads a mock (unsigned) token's payload, in test mode only; null everywhere else. */
+export function decodeTestToken(idToken: string): FirebaseUser | null {
+  if (!isTestMode() || typeof idToken !== "string") return null;
+  try {
+    const parts = idToken.split(".");
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64").toString());
+    if (!payload.email || !(payload.user_id || payload.sub)) return null;
+    return {
+      uid: payload.user_id || payload.sub,
+      email: payload.email,
+      displayName: payload.name || "Test User",
+      photoURL: payload.picture,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyFirebaseToken(idToken: string): Promise<FirebaseUser | null> {
   // In test environment, allow specific test token regardless of firebase init status
   // Never log the token itself: it lets anyone who reads the logs sign in as this user.
   console.log(`[DEBUG] verifyFirebaseToken called`);
   console.log(`[DEBUG] NODE_ENV: '${process.env.NODE_ENV}'`);
-  if (process.env.NODE_ENV?.trim() === 'test' && idToken.trim() === 'valid-test-token') {
+  if (isTestMode() && idToken.trim() === 'valid-test-token') {
     return {
       uid: 'test-user-id',
       email: 'test@stacklens.app',
@@ -54,8 +83,8 @@ export async function verifyFirebaseToken(idToken: string): Promise<FirebaseUser
         photoURL: decodedToken.picture
       };
     } catch (verifyError: any) {
-      // If token is expired, try to decode it without verification for development/testing
-      if (verifyError?.errorInfo?.code === 'auth/argument-error' &&
+      // Expired tokens may be decoded without verification in the automated tests only.
+      if (isTestMode() && verifyError?.errorInfo?.code === 'auth/argument-error' &&
         verifyError?.message?.includes('expired')) {
         console.warn("⚠️ Token verification failed - likely expired. Attempting to decode without verification for development mode...");
 
@@ -97,7 +126,7 @@ export async function syncFirebaseUser(firebaseUser: FirebaseUser): Promise<any>
         firstName: firebaseUser.displayName?.split(' ')[0] || '',
         lastName: firebaseUser.displayName?.split(' ').slice(1).join(' ') || '',
         profileImageUrl: firebaseUser.photoURL,
-        role: (firebaseUser.email === 'test@stacklens.app' || firebaseUser.email === 'test@example.com') ? 'admin' : 'user',
+        role: isTestMode() && TEST_ADMIN_EMAILS.includes(firebaseUser.email) ? 'admin' : 'user',
         isActive: true,
         lastLogin: new Date()
       });
@@ -108,7 +137,7 @@ export async function syncFirebaseUser(firebaseUser: FirebaseUser): Promise<any>
         lastLogin: new Date()
       };
 
-      if (firebaseUser.email === 'test@stacklens.app' || firebaseUser.email === 'test@example.com') {
+      if (isTestMode() && TEST_ADMIN_EMAILS.includes(firebaseUser.email)) {
         updates.role = 'admin';
         console.log(`👑 Granting admin role to ${firebaseUser.email}`);
       }
