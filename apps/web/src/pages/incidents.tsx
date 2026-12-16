@@ -6,9 +6,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertTriangle, Brain, CheckCircle, Flag, Layers, RefreshCw } from "lucide-react";
+import { AlertTriangle, Brain, CheckCircle, Flag, Layers, RefreshCw, Wrench } from "lucide-react";
 import { authenticatedRequest } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
+import { describeAction, HealProgress, HealStatusBadge, type HealActionRow } from "@/components/admin/AutoHeal";
 
 type Status = "ongoing" | "ended" | "resolved";
 
@@ -173,6 +174,13 @@ function IncidentView({ id }: { id: number }) {
     refetchInterval: 15_000,
   });
 
+  // Auto-heal actions for this incident's errors, so each error shows its fix and how it went.
+  const heal = useQuery<{ actions: HealActionRow[] }>({
+    queryKey: ["heal-actions", "incident", id],
+    queryFn: () => authenticatedRequest("GET", "/api/heal/actions?limit=200"),
+    refetchInterval: 5000,
+  });
+
   const refresh = (incident: IncidentDetail) => {
     queryClient.setQueryData(key, { incident });
     queryClient.invalidateQueries({ queryKey: ["/api/incidents"] });
@@ -213,6 +221,23 @@ function IncidentView({ id }: { id: number }) {
     const m = byId.get(errorId);
     return m ? `${m.service ? `${m.service}: ` : ""}${m.message}` : `Error ${errorId}`;
   };
+  const memberIds = new Set(members.map((m) => m.errorId));
+  const fixesByError = new Map<number, HealActionRow[]>();
+  for (const a of heal.data?.actions ?? []) {
+    if (a.errorLogId == null || !memberIds.has(a.errorLogId) || ["rejected", "expired"].includes(a.status)) continue;
+    fixesByError.set(a.errorLogId, [...(fixesByError.get(a.errorLogId) ?? []), a]);
+  }
+  const fixes = Array.from(fixesByError.values()).map((list) => list[0]); // newest per error
+  const fixed = fixes.filter((a) => a.status === "fixed");
+  const waiting = fixes.filter((a) => a.status === "proposed").length;
+  const inFlight = fixes.filter((a) => ["approved", "running", "succeeded"].includes(a.status)).length;
+  const didntHelp = fixes.filter((a) => ["not_fixed", "failed"].includes(a.status)).length;
+  const lastFixAt = Math.max(0, ...fixed.map((a) => new Date(a.finishedAt ?? 0).getTime()));
+  const quietSinceFix = fixed.length > 0 && new Date(incident.lastSeenAt).getTime() <= lastFixAt;
+  const healSummary = fixed.length
+    ? `Auto-heal: ${fixed.map((a) => `${describeAction(a).replace(/^./, (c) => c.toLowerCase())} (runbook "${a.runbookName}")`).join("; ")}. The errors stopped afterwards.`
+    : "";
+
   const ex = incident.explanation;
   const newSinceExplained = ex && members.length > incident.explainedMembers;
 
@@ -294,6 +319,21 @@ function IncidentView({ id }: { id: number }) {
                       {m.resolved && <CheckCircle className="h-3.5 w-3.5 text-emerald-600" aria-label="Resolved" />}
                     </div>
                     <p className="break-words">{m.message}</p>
+                    {(fixesByError.get(m.errorId) ?? []).slice(0, 1).map((a) => (
+                      <div key={a.id} className="mt-2 rounded-md bg-muted/50 px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <Wrench className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span className="font-medium">Auto-heal: {describeAction(a)}</span>
+                          <HealStatusBadge status={a.status} />
+                          {a.status === "proposed" && (
+                            <a href="/admin" className="text-primary underline-offset-2 hover:underline">
+                              Approve in Admin → Integrations → Auto-heal
+                            </a>
+                          )}
+                        </div>
+                        <HealProgress a={a} />
+                      </div>
+                    ))}
                   </div>
                 </li>
               );
@@ -404,6 +444,38 @@ function IncidentView({ id }: { id: number }) {
             </div>
           ) : (
             <>
+              {fixes.length > 0 && (
+                <div
+                  className={`rounded-md p-3 ${
+                    didntHelp
+                      ? "bg-red-50 dark:bg-red-950/30"
+                      : fixed.length === fixes.length
+                        ? "bg-emerald-50 dark:bg-emerald-950/30"
+                        : "bg-blue-50 dark:bg-blue-950/30"
+                  }`}
+                >
+                  <p className="font-medium">
+                    Auto-heal: {fixed.length} of {fixes.length} fix{fixes.length === 1 ? "" : "es"} worked
+                    {waiting > 0 && ` · ${waiting} waiting for approval`}
+                    {inFlight > 0 && ` · ${inFlight} in progress`}
+                    {didntHelp > 0 && ` · ${didntHelp} didn't help`}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {didntHelp
+                      ? "At least one fix did not stop its error: look into it before resolving."
+                      : fixed.length === fixes.length && quietSinceFix
+                        ? "Every fix worked and no error has come back since. It looks safe to resolve."
+                        : fixed.length === fixes.length
+                          ? "Every fix worked, but errors were seen after the last fix: check they have stopped before resolving."
+                          : "Wait for the fixes to finish before resolving."}
+                  </p>
+                  {healSummary && !note && (
+                    <Button size="sm" variant="outline" className="mt-2" onClick={() => setNote(healSummary)}>
+                      Use this as the note
+                    </Button>
+                  )}
+                </div>
+              )}
               <label htmlFor={`incident-note-${id}`} className="font-medium">
                 What fixed it?
               </label>
@@ -415,8 +487,19 @@ function IncidentView({ id }: { id: number }) {
                 placeholder="e.g. Postgres had run out of connections; raised max_connections and restarted orders-db"
                 onChange={(e) => setNote(e.target.value)}
               />
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">Also resolves this incident's open errors with the same note.</p>
+              <div className="flex items-end justify-between gap-3">
+                <div className="text-xs text-muted-foreground">
+                  <p>Resolving:</p>
+                  <ul className="ml-4 list-disc">
+                    <li>closes this incident and saves your note;</li>
+                    <li>
+                      marks its {members.length} error{members.length === 1 ? "" : "s"} resolved with the same note, so they leave the
+                      open errors and the note shows as a past fix next time;
+                    </li>
+                    <li>sends a "resolved" alert to Slack and email.</li>
+                  </ul>
+                  <p>It does not run anything or change your systems.</p>
+                </div>
                 <Button size="sm" onClick={() => resolve.mutate()} disabled={!note.trim() || resolve.isPending}>
                   {resolve.isPending ? "Saving…" : "Resolve incident"}
                 </Button>

@@ -73,6 +73,48 @@ function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : "";
 }
 
+const STEPS = ["Approved", "Ran", "Checked"] as const;
+
+/** Where an action is after approval, in steps, with one line saying what is happening now. */
+export function HealProgress({ a }: { a: HealActionRow }) {
+  const done =
+    a.status === "approved" ? 1 : a.status === "running" ? 1 : a.status === "succeeded" ? 2 : ["fixed", "not_fixed"].includes(a.status) ? 3 : 0;
+  const failedAt = a.status === "failed" ? 2 : 0;
+  const line: Record<string, string> = {
+    approved: "Approved. Waiting for the runner to pick it up (it checks in every few seconds).",
+    running: "The runner is carrying it out now.",
+    succeeded: `Done. Watching the logs to see whether the error stops${a.verifyAfter ? `; result around ${new Date(a.verifyAfter).toLocaleTimeString()}` : ""}.`,
+    fixed: `Fixed: the error stopped after the action${a.finishedAt ? ` (ran at ${new Date(a.finishedAt).toLocaleTimeString()})` : ""}.`,
+    not_fixed: "Didn't help: the error kept happening after the action. Escalated to Slack and email.",
+    failed: "The runner could not carry it out. See its output below.",
+  };
+  if (!line[a.status]) return null;
+  const tone =
+    a.status === "fixed" ? "text-green-700 dark:text-green-400" : ["not_fixed", "failed"].includes(a.status) ? "text-red-700 dark:text-red-400" : "text-blue-700 dark:text-blue-400";
+  return (
+    <div className="mt-2 space-y-1">
+      <div className="flex items-center gap-1" aria-label={`Progress: ${STATUS[a.status]?.label ?? a.status}`}>
+        {STEPS.map((step, i) => {
+          const reached = i < done;
+          const bad = failedAt === i + 1 || (a.status === "not_fixed" && i === 2);
+          const current = !reached && !bad && i === done && !["fixed", "not_fixed", "failed"].includes(a.status);
+          return (
+            <div key={step} className="flex flex-1 items-center gap-1">
+              <div
+                className={`h-1.5 flex-1 rounded-full ${
+                  bad ? "bg-red-500" : reached ? (a.status === "fixed" ? "bg-green-500" : "bg-blue-500") : current ? "animate-pulse bg-blue-300" : "bg-muted"
+                }`}
+              />
+              <span className={`text-[11px] ${reached || current || bad ? "text-foreground" : "text-muted-foreground"}`}>{step}</span>
+            </div>
+          );
+        })}
+      </div>
+      <p className={`text-xs ${tone}`}>{line[a.status]}</p>
+    </div>
+  );
+}
+
 export function HealStatusBadge({ status }: { status: string }) {
   const s = STATUS[status] ?? { label: status, className: "", hint: "" };
   return (
@@ -89,7 +131,10 @@ function useDecide() {
     mutationFn: ({ id, approve }: { id: number; approve: boolean }) =>
       authenticatedRequest("POST", `/api/heal/actions/${id}/${approve ? "approve" : "reject"}`),
     onSuccess: (_d, v) => {
-      toast({ title: v.approve ? "Approved: the runner will carry it out" : "Rejected" });
+      toast({
+        title: v.approve ? "Approved" : "Rejected",
+        description: v.approve ? "The runner will carry it out. Its progress shows on the action: Approved → Ran → Checked." : undefined,
+      });
       qc.invalidateQueries({ queryKey: ["heal-actions"] });
     },
     onError: (err: any) => toast({ title: "Could not update the action", description: err?.message, variant: "destructive" }),
@@ -112,13 +157,13 @@ export function HealActionList({ actions, showError }: { actions: HealActionRow[
           <p className="mt-1 text-xs text-muted-foreground">
             Runbook “{a.runbookName}” · runner {a.runnerName ?? "(deleted)"}
             {a.decidedByName && ` · ${a.status === "rejected" ? "rejected" : "approved"} by ${a.decidedByName}`}
-            {a.status === "succeeded" && a.verifyAfter && ` · result known around ${new Date(a.verifyAfter).toLocaleTimeString()}`}
           </p>
           {showError && a.errorMessage && (
             <p className="mt-1 truncate font-mono text-xs" title={a.errorMessage}>
               Error #{a.errorLogId}: {a.errorMessage}
             </p>
           )}
+          <HealProgress a={a} />
           {a.result && <pre className="mt-2 whitespace-pre-wrap rounded bg-muted px-2 py-1 text-xs">{a.result}</pre>}
           {a.status === "proposed" && (
             <div className="mt-2 flex gap-2">
@@ -208,6 +253,18 @@ export function AutoHeal() {
     queryFn: () => authenticatedRequest("GET", "/api/heal/actions?limit=15"),
     refetchInterval: 5000,
   });
+  // Waiting first, then anything still running or checking, then what finished in the last 30 minutes.
+  const IN_FLIGHT = ["approved", "running", "succeeded"];
+  const recentlyFinished = (a: HealActionRow) =>
+    !IN_FLIGHT.includes(a.status) &&
+    a.status !== "proposed" &&
+    Date.now() - new Date(a.finishedAt ?? a.decidedAt ?? a.proposedAt).getTime() < 30 * 60_000;
+  const others = (recent.data?.actions ?? []).filter((a) => a.status !== "proposed");
+  const current = [
+    ...(pending.data?.actions ?? []),
+    ...others.filter((a) => IN_FLIGHT.includes(a.status)),
+    ...others.filter(recentlyFinished),
+  ];
   const runbooks = useQuery<{ runbooks: Runbook[]; actions: { value: string; label: string }[]; clearableRoots: string[] }>({
     queryKey: ["heal-runbooks"],
     queryFn: () => authenticatedRequest("GET", "/api/heal/runbooks"),
@@ -291,14 +348,17 @@ export function AutoHeal() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Waiting for approval</CardTitle>
-          <CardDescription>Proposed actions expire after 24 hours without a decision.</CardDescription>
+          <CardTitle className="text-base">Waiting and in progress</CardTitle>
+          <CardDescription>
+            Approve or reject what is waiting. Approved actions stay here while they run and while StackLens checks the
+            result, and for 30 minutes after. Proposals expire after 24 hours without a decision.
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          {(pending.data?.actions ?? []).length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nothing waiting.</p>
+          {current.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Nothing waiting or in progress.</p>
           ) : (
-            <HealActionList actions={pending.data!.actions} showError />
+            <HealActionList actions={current} showError />
           )}
         </CardContent>
       </Card>
