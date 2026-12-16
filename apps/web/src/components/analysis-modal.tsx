@@ -61,6 +61,10 @@ interface ErrorsResponse {
   total: number;
 }
 
+// The ML Predictions tab is hidden: it scores keywords with fixed rules rather than a trained model, and log
+// intake already sets each error's severity and type. Set to true to bring it back.
+const SHOW_ML_PREDICTIONS = false;
+
 export default function AnalysisModal({
   isOpen,
   onClose,
@@ -125,7 +129,7 @@ export default function AnalysisModal({
         return null;
       }
     },
-    enabled: isOpen && !currentError.mlPrediction,
+    enabled: SHOW_ML_PREDICTIONS && isOpen && !currentError.mlPrediction,
     staleTime: 5 * 60 * 1000, // Cache for 5 minutes
   });
 
@@ -382,11 +386,11 @@ export default function AnalysisModal({
                     {currentError.aiSuggestion && (
                       <Lightbulb className="h-4 w-4 text-yellow-600" />
                     )}
-                    {currentError.mlPrediction && (
+                    {SHOW_ML_PREDICTIONS && currentError.mlPrediction && (
                       <Target className="h-4 w-4 text-blue-600" />
                     )}
                     {!currentError.aiSuggestion &&
-                      !currentError.mlPrediction && (
+                      !(SHOW_ML_PREDICTIONS && currentError.mlPrediction) && (
                         <span className="text-sm text-muted-foreground">
                           None
                         </span>
@@ -412,10 +416,10 @@ export default function AnalysisModal({
 
           {/* Tabs for different views */}
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="grid w-full grid-cols-4">
+            <TabsList className={`grid w-full ${SHOW_ML_PREDICTIONS ? "grid-cols-4" : "grid-cols-3"}`}>
               <TabsTrigger value="details">Related Errors</TabsTrigger>
               <TabsTrigger value="suggestions">AI Suggestions</TabsTrigger>
-              <TabsTrigger value="predictions">ML Predictions</TabsTrigger>
+              {SHOW_ML_PREDICTIONS && <TabsTrigger value="predictions">ML Predictions</TabsTrigger>}
               <TabsTrigger value="patterns">Patterns</TabsTrigger>
             </TabsList>
 
@@ -591,6 +595,7 @@ export default function AnalysisModal({
               </Card>
             </TabsContent>
 
+            {SHOW_ML_PREDICTIONS && (
             <TabsContent value="predictions" className="space-y-4">
               <Card>
                 <CardHeader>
@@ -721,6 +726,7 @@ export default function AnalysisModal({
                 </CardContent>
               </Card>
             </TabsContent>
+            )}
 
             <TabsContent value="patterns" className="space-y-4">
               <Card>
