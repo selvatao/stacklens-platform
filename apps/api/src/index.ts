@@ -26,6 +26,7 @@ import integrationSyncRoutes from "./routes/integration-sync-routes.js";
 import ingestRoutes from "./routes/ingest-routes.js";
 import healRoutes from "./routes/heal-routes.js";
 import incidentRoutes from "./routes/incident-routes.js";
+import notifyRoutes from "./routes/notify-routes.js";
 import { setupVite, serveStatic, log } from "./vite.js";
 import { agenticTrainingLoop } from "./services/agents/agentic-training-loop.js";
 import { ensureIntegrationSchemaCompatibility } from "./database/schema-compat.js";
@@ -195,6 +196,7 @@ app.use((req: any, res: any, next: any) => {
     app.use("/api/ingest", ingestRoutes);
     app.use("/api/heal", healRoutes);
     app.use("/api/incidents", incidentRoutes);
+    app.use("/api/notify", notifyRoutes);
     app.use(enhancedMlRoutes);
 
     // Then register the main catch-all and feature routers

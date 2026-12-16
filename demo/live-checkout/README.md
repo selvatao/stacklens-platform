@@ -74,6 +74,8 @@ StackLens service (on Render: **Environment**), then redeploy:
 
 Without a key or a recipient nothing is sent; `ALERT_EMAIL=off` turns it off.
 
+To check the settings, open **Admin → Integrations → Email** and click **Send test email**. It sends one sample alert, or says what is wrong (key not set, wrong recipient for the default sender, and so on).
+
 ## Reset and stop
 
 ```bash

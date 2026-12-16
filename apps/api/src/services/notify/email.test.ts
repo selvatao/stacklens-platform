@@ -54,3 +54,34 @@ test("ALERT_EMAIL=off turns it off", async () => {
   assert.equal(emailConfigured(), false);
   assert.equal(await sendAlertEmail(mail), false);
 });
+
+test("the test email says why it was not sent", async () => {
+  delete process.env.RESEND_API_KEY;
+  process.env.ALERT_EMAIL_TO = "ops@example.com";
+  const { sendTestEmail } = await import("./email.js");
+  assert.match((await sendTestEmail()).reason ?? "", /RESEND_API_KEY is not set/);
+
+  process.env.RESEND_API_KEY = "test-key";
+  delete process.env.ALERT_EMAIL_TO;
+  assert.match((await sendTestEmail()).reason ?? "", /ALERT_EMAIL_TO is not set/);
+
+  process.env.ALERT_EMAIL_TO = "someone@example.com";
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: "You can only send testing emails to your own email address." }), { status: 403 })) as any;
+  const refused = await sendTestEmail();
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason ?? "", /must be the address you signed up to Resend with/);
+
+  globalThis.fetch = (async () => new Response('{"id":"x"}')) as any;
+  assert.deepEqual(await sendTestEmail("devadmin"), { ok: true });
+});
+
+test("status masks recipients and never includes the key", async () => {
+  process.env.RESEND_API_KEY = "secret-key";
+  process.env.ALERT_EMAIL_TO = "selva@example.com";
+  const { emailStatus } = await import("./email.js");
+  const s = emailStatus();
+  assert.deepEqual(s.recipients, ["s•••@example.com"]);
+  assert.equal(s.configured, true);
+  assert.ok(!JSON.stringify(s).includes("secret-key"));
+});

@@ -33,11 +33,13 @@ import {
   KeyRound,
   Search,
   RadioTower,
+  Mail,
 } from "lucide-react";
 import { APICredentialsManager } from "@/components/admin/APICredentialsManager";
 import { POSConnections, usePOSConnections } from "@/components/admin/POSConnections";
 import { LogSources, useLogSources } from "@/components/admin/LogSources";
 import { AutoHeal } from "@/components/admin/AutoHeal";
+import { EmailAlerts } from "@/components/admin/EmailAlerts";
 import { Switch } from "@/components/ui/switch";
 import { authenticatedRequest } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
@@ -269,6 +271,9 @@ export function EnterpriseIntegrations() {
           </TabsTrigger>
           <TabsTrigger value="slack" className="flex items-center gap-2">
             <Slack className="h-4 w-4" /> Slack
+          </TabsTrigger>
+          <TabsTrigger value="email" className="flex items-center gap-2">
+            <Mail className="h-4 w-4" /> Email
           </TabsTrigger>
           <TabsTrigger value="pagerduty" className="flex items-center gap-2">
             <Bell className="h-4 w-4" /> PagerDuty
@@ -668,6 +673,10 @@ export function EnterpriseIntegrations() {
               </form>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="email" className="space-y-4">
+          <EmailAlerts />
         </TabsContent>
 
         <TabsContent value="auto-heal" className="space-y-4">
