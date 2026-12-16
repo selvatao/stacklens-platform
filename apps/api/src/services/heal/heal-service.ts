@@ -238,13 +238,15 @@ export interface ActionRow {
   verifiedAt: string | null;
   result: string | null;
   errorMessage: string | null;
+  /** Whether the error this action was for has since been resolved (by hand or with its incident). */
+  errorResolved: boolean;
 }
 
 const ACTION_SELECT = `SELECT a.id, a.runbook_id AS "runbookId", a.runbook_name AS "runbookName", a.error_log_id AS "errorLogId",
     a.runner_id AS "runnerId", r.name AS "runnerName", a.action, a.target, a.path, a.status, a.proposed_at AS "proposedAt",
     a.decided_by AS "decidedBy", u.username AS "decidedByName", a.decided_at AS "decidedAt", a.started_at AS "startedAt",
     a.finished_at AS "finishedAt", a.verify_after AS "verifyAfter", a.verified_at AS "verifiedAt", a.result,
-    LEFT(e.message, 300) AS "errorMessage"
+    LEFT(e.message, 300) AS "errorMessage", COALESCE(e.resolved, FALSE) AS "errorResolved"
   FROM heal_actions a
   LEFT JOIN heal_runners r ON r.id = a.runner_id
   LEFT JOIN users u ON u.id = a.decided_by

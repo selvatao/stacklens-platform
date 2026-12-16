@@ -28,6 +28,7 @@ export interface HealActionRow {
   verifyAfter: string | null;
   result: string | null;
   errorMessage: string | null;
+  errorResolved?: boolean;
 }
 
 interface Runner {
@@ -253,18 +254,28 @@ export function AutoHeal() {
     queryFn: () => authenticatedRequest("GET", "/api/heal/actions?limit=15"),
     refetchInterval: 5000,
   });
-  // Waiting first, then anything still running or checking, then what finished in the last 30 minutes.
+  // The top card: what is waiting, what is running or being checked, and what just finished. A finished action
+  // leaves once its error is resolved (for example with its incident) or after 15 minutes; it stays in Recent actions.
   const IN_FLIGHT = ["approved", "running", "succeeded"];
-  const recentlyFinished = (a: HealActionRow) =>
-    !IN_FLIGHT.includes(a.status) &&
-    a.status !== "proposed" &&
-    Date.now() - new Date(a.finishedAt ?? a.decidedAt ?? a.proposedAt).getTime() < 30 * 60_000;
+  const JUST_FINISHED_MS = 15 * 60_000;
   const others = (recent.data?.actions ?? []).filter((a) => a.status !== "proposed");
-  const current = [
-    ...(pending.data?.actions ?? []),
-    ...others.filter((a) => IN_FLIGHT.includes(a.status)),
-    ...others.filter(recentlyFinished),
-  ];
+  const waiting = pending.data?.actions ?? [];
+  const inProgress = others.filter((a) => IN_FLIGHT.includes(a.status));
+  const justFinished = others.filter(
+    (a) =>
+      ["fixed", "not_fixed", "failed"].includes(a.status) &&
+      !a.errorResolved &&
+      Date.now() - new Date(a.finishedAt ?? a.decidedAt ?? a.proposedAt).getTime() < JUST_FINISHED_MS,
+  );
+  const sections = [
+    { title: "Waiting for approval", hint: "Nothing runs until someone approves it.", actions: waiting },
+    { title: "In progress", hint: "Approved; running or being checked.", actions: inProgress },
+    {
+      title: "Just finished",
+      hint: "Shown until its error is resolved, or for 15 minutes. Everything stays in Recent actions below.",
+      actions: justFinished,
+    },
+  ].filter((sec) => sec.actions.length > 0);
   const runbooks = useQuery<{ runbooks: Runbook[]; actions: { value: string; label: string }[]; clearableRoots: string[] }>({
     queryKey: ["heal-runbooks"],
     queryFn: () => authenticatedRequest("GET", "/api/heal/runbooks"),
@@ -348,17 +359,27 @@ export function AutoHeal() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Waiting and in progress</CardTitle>
+          <CardTitle className="text-base">Current actions</CardTitle>
           <CardDescription>
-            Approve or reject what is waiting. Approved actions stay here while they run and while StackLens checks the
-            result, and for 30 minutes after. Proposals expire after 24 hours without a decision.
+            Approve or reject what is waiting, then follow each fix here until it is done. Proposals expire after 24 hours
+            without a decision.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          {current.length === 0 ? (
+        <CardContent className="space-y-4">
+          {sections.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nothing waiting or in progress.</p>
           ) : (
-            <HealActionList actions={current} showError />
+            sections.map((sec) => (
+              <div key={sec.title} className="space-y-2">
+                <div className="flex items-baseline gap-2">
+                  <h4 className="text-sm font-semibold">
+                    {sec.title} <span className="font-normal text-muted-foreground">({sec.actions.length})</span>
+                  </h4>
+                  <span className="text-xs text-muted-foreground">{sec.hint}</span>
+                </div>
+                <HealActionList actions={sec.actions} showError />
+              </div>
+            ))
           )}
         </CardContent>
       </Card>
