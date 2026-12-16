@@ -9,7 +9,14 @@ export class GeminiProvider implements LLMProvider {
     constructor(apiKey: string) {
         if (apiKey) {
             this.client = new GoogleGenerativeAI(apiKey);
-            this.model = this.client.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-flash-lite-latest" });
+            this.model = this.client.getGenerativeModel(
+                {
+                    model: process.env.GEMINI_MODEL || "gemini-flash-lite-latest",
+                    // Ask for JSON directly so the answer never has to be dug out of prose or code fences.
+                    generationConfig: { responseMimeType: "application/json", maxOutputTokens: 4096 },
+                },
+                { timeout: Number(process.env.AI_TIMEOUT_MS || 25000) },
+            );
         }
     }
 

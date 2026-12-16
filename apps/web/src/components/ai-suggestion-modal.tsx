@@ -53,7 +53,38 @@ interface ErrorLog {
     detailedExplanation?: string;
     impact?: string;
     relatedLogs?: string[];
+    provider?: string;
+    confidenceReasons?: string[];
+    warnings?: { command: string; risk: string }[];
+    context?: {
+      source?: string;
+      sourceKind?: string;
+      service?: string;
+      occurrences?: number;
+      nearbyLines?: number;
+      runbooks?: string[];
+    };
   };
+}
+
+/** A saved "analysis unavailable" placeholder is not an answer: show the Generate button instead. */
+function usableSuggestion(s: ErrorLog["aiSuggestion"] | undefined) {
+  if (!s) return undefined;
+  if (s.provider === "fallback") return undefined;
+  if (!s.confidence && /^Analysis unavailable/i.test(s.rootCause || "")) return undefined;
+  return s;
+}
+
+/** "Based on: AWS CloudWatch Logs · checkout-app · 176 times · 15 earlier log lines" */
+function contextSummary(ctx: NonNullable<ErrorLog["aiSuggestion"]>["context"]): string[] {
+  if (!ctx) return [];
+  const parts: string[] = [];
+  if (ctx.sourceKind) parts.push(ctx.sourceKind);
+  if (ctx.service) parts.push(`service ${ctx.service}`);
+  if (ctx.occurrences && ctx.occurrences > 1) parts.push(`${ctx.occurrences} occurrences`);
+  if (ctx.nearbyLines) parts.push(`${ctx.nearbyLines} earlier log line${ctx.nearbyLines === 1 ? "" : "s"}`);
+  if (ctx.runbooks?.length) parts.push(`auto-heal runbook “${ctx.runbooks.join("”, “")}”`);
+  return parts;
 }
 
 interface AISuggestionModalProps {
@@ -70,7 +101,8 @@ export default function AISuggestionModal({
   onSuggestionGenerated,
 }: AISuggestionModalProps) {
   const [isGenerating, setIsGenerating] = useState(false);
-  const [suggestion, setSuggestion] = useState(error?.aiSuggestion);
+  const [suggestion, setSuggestion] = useState(usableSuggestion(error?.aiSuggestion));
+  const [lastFailure, setLastFailure] = useState<string | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -105,6 +137,7 @@ export default function AISuggestionModal({
       const newSuggestion = data.suggestion || data;
       console.log("✅ Setting suggestion:", newSuggestion);
       setSuggestion(newSuggestion);
+      setLastFailure(null);
       // Notify parent so it can update selectedError immediately (no stale ref issue)
       if (onSuggestionGenerated && error?.id) {
         onSuggestionGenerated(error.id, newSuggestion);
@@ -116,10 +149,12 @@ export default function AISuggestionModal({
         description: "AI suggestion generated successfully",
       });
     },
-    onError: (error) => {
+    onError: (err) => {
+      const message = err instanceof Error && err.message ? err.message : "Failed to generate AI suggestion";
+      setLastFailure(message);
       toast({
-        title: "Error",
-        description: "Failed to generate AI suggestion",
+        title: "No AI suggestion",
+        description: message,
         variant: "destructive",
       });
     },
@@ -127,7 +162,8 @@ export default function AISuggestionModal({
 
   // Reset suggestion and generating state when error changes or modal opens/closes
   useEffect(() => {
-    setSuggestion(error?.aiSuggestion);
+    setSuggestion(usableSuggestion(error?.aiSuggestion));
+    setLastFailure(null);
     setIsGenerating(false); // Reset generating state
   }, [error?.id, error?.aiSuggestion, isOpen]);
 
@@ -286,8 +322,35 @@ export default function AISuggestionModal({
                   <p className="text-muted-foreground leading-relaxed">
                     {suggestion?.rootCause}
                   </p>
+                  {contextSummary(suggestion?.context).length > 0 && (
+                    <p className="mt-3 text-xs text-muted-foreground">
+                      <span className="font-medium">Based on:</span>{" "}
+                      {contextSummary(suggestion?.context).join(" · ")}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
+
+              {/* Commands that can delete data or stop services */}
+              {!!suggestion?.warnings?.length && (
+                <Alert variant="destructive" data-testid="ai-risky-commands">
+                  <AlertTriangle className="h-4 w-4" />
+                  <AlertDescription>
+                    <p className="font-medium mb-2">
+                      Careful: {suggestion.warnings.length === 1 ? "one step" : `${suggestion.warnings.length} steps`} below can delete data or stop services.
+                      Run the read-only checks first, and take a backup before any of these.
+                    </p>
+                    <ul className="space-y-1.5">
+                      {suggestion.warnings.map((w, i) => (
+                        <li key={i} className="text-sm">
+                          <code className="rounded bg-destructive/10 px-1.5 py-0.5 font-mono text-xs break-all">{w.command}</code>
+                          <span className="ml-2">{w.risk}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
 
               {/* Definition of this error */}
               {suggestion?.howCaused && (
@@ -443,15 +506,22 @@ export default function AISuggestionModal({
               {/* Confidence Score */}
               <Alert>
                 <Lightbulb className="h-4 w-4" />
-                <AlertDescription className="flex items-center justify-between">
-                  <span>AI Confidence Score</span>
-                  <Badge variant="outline" className="ml-2">
-                    {Math.round(
-                      (suggestion?.confidence || 0) *
-                        (suggestion?.confidence <= 1 ? 100 : 1)
-                    )}
-                    % confident
-                  </Badge>
+                <AlertDescription>
+                  <div className="flex items-center justify-between">
+                    <span>Confidence</span>
+                    <Badge variant="outline" className="ml-2">
+                      {Math.round(
+                        (suggestion?.confidence || 0) *
+                          (suggestion?.confidence <= 1 ? 100 : 1)
+                      )}
+                      %
+                    </Badge>
+                  </div>
+                  {!!suggestion?.confidenceReasons?.length && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {suggestion.confidenceReasons.join(" · ")}
+                    </p>
+                  )}
                 </AlertDescription>
               </Alert>
             </div>
@@ -462,11 +532,11 @@ export default function AISuggestionModal({
                 <div className="text-center">
                   <Brain className="h-16 w-16 mx-auto mb-4 text-muted-foreground/50" />
                   <h3 className="text-lg font-medium mb-2">
-                    No AI Suggestion Available
+                    {lastFailure ? "AI analysis didn't work this time" : "No AI Suggestion Available"}
                   </h3>
                   <p className="text-muted-foreground mb-6">
-                    Generate an AI-powered analysis and resolution suggestion
-                    for this error.
+                    {lastFailure ??
+                      "Generate an AI-powered analysis and resolution suggestion for this error."}
                   </p>
                   <Button
                     onClick={handleGenerateSuggestion}
@@ -481,7 +551,9 @@ export default function AISuggestionModal({
                     <span>
                       {isSuggestionPending
                         ? "Generating..."
-                        : "Generate AI Suggestion"}
+                        : lastFailure
+                          ? "Try again"
+                          : "Generate AI Suggestion"}
                     </span>
                   </Button>
                 </div>

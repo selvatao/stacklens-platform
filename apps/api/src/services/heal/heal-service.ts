@@ -210,6 +210,11 @@ export function runbookMatches(rb: Pick<Runbook, "matchText" | "matchService">, 
   return error.message.toLowerCase().includes(rb.matchText.toLowerCase());
 }
 
+/** Enabled runbooks that would act on this error (used to tell the AI and the reader that a fix is already set up). */
+export async function matchingRunbooks(error: { message: string; service?: string }): Promise<Runbook[]> {
+  return (await enabledRunbooks()).filter((rb) => runbookMatches(rb, error));
+}
+
 // ---------- actions ----------
 
 export interface ActionRow {

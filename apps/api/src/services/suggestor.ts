@@ -105,9 +105,8 @@ export class Suggestor {
         }
       }
 
-      const fallbackResult = this.getFallbackSuggestion(errorLog);
-      await cacheService.setSuggestion(cacheKey, fallbackResult);
-      return fallbackResult;
+      // Not cached: a failure (e.g. the AI provider was briefly down) must not stick when someone retries.
+      return this.getFallbackSuggestion(errorLog);
     } catch (err) {
       console.error('Suggestion generation failed:', (err as Error)?.message || err);
       return this.getFallbackSuggestion(errorLog);
@@ -248,7 +247,8 @@ export class Suggestor {
         severity: error.severity,
         fullText: error.fullText,
         stackTrace: (error as any).stackTrace,
-        context: ragContextString ?? (error as any).context
+        context: ragContextString ?? (error as any).context,
+        logContext: (error as any).logContext,
       });
 
       if (!aiSuggestion) {
@@ -385,7 +385,9 @@ export class Suggestor {
         type: error.errorType,
         message: error.message,
         severity: error.severity,
-        policy: 'trained-rag-first-v2',
+        // Same message from different services can have different causes.
+        scope: (error as any).cacheScope ?? '',
+        policy: 'trained-rag-first-v3',
         mlFallback: Suggestor.ENABLE_ML_RULE_SUGGESTION_FALLBACK,
       }))
       .digest('hex');

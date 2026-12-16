@@ -8,6 +8,8 @@ import { LogParser } from "../services/log-parser.js";
 import { logWatcher } from "../services/log-watcher.js";
 import { recordAnalyticsEvent } from "./analyticsRoutes.js";
 import { aiService } from "../services/ai-service.js";
+import { buildErrorContext, contextPrompt } from "../services/ai/error-context.js";
+import { findRiskyCommands, scoreConfidence } from "../services/ai/suggestion-checks.js";
 import { MLService } from "../services/ml-service.js";
 import { AuthService } from "../services/auth-service.js";
 import { modelTrainer } from "../services/model-trainer.js";
@@ -757,16 +759,47 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       console.log(`\ud83e\udd16 [AI-Suggestion] Generating suggestion for error ${id}: ${error.message?.substring(0, 100)}...`);
 
+      // Where and how often it happened, the log lines before it, and any auto-heal runbook for it.
+      const errorContext = await buildErrorContext(Number(id), error.message || "");
+      const logContext = contextPrompt(errorContext);
+
       const errorWithMlData = {
         ...error,
         mlConfidence: (error as any).mlConfidence || 0,
         createdAt: error.createdAt || new Date(),
         stackTrace: (error as any).stackTrace,
         context: (error as any).context,
+        logContext: logContext || undefined,
+        cacheScope: errorContext.service ?? "",
       };
 
       const startedAt = Date.now();
       const suggestion = await suggestor.getSuggestion(errorWithMlData as any);
+
+      // A failure is not an answer: report it and save nothing, so the next try starts clean.
+      if (suggestion.source === "fallback") {
+        console.warn(`\u26a0\ufe0f [AI-Suggestion] No analysis produced for error ${id}; nothing saved`);
+        return res.status(503).json({
+          message: "AI analysis is unavailable right now (the AI provider did not answer). Nothing was saved; try again in a minute.",
+          retryable: true,
+        });
+      }
+
+      const warnings = findRiskyCommands([
+        ...(suggestion.resolutionSteps || []),
+        suggestion.codeExample,
+        ...(suggestion.preventionMeasures || []),
+      ]);
+      const confidence = scoreConfidence({
+        source: suggestion.source,
+        modelConfidence: suggestion.confidence,
+        rootCause: suggestion.rootCause,
+        steps: suggestion.resolutionSteps,
+        pastCases: suggestion.historicalIncidents?.length ?? 0,
+        hadLogContext: !!logContext && (!!errorContext.source || errorContext.occurrences > 1),
+        hadStackTrace: !!(error as any).stackTrace,
+      });
+
       const metrics = await aiResponseEvaluationService.recordSuggestionEvaluation({
         error: errorWithMlData as any,
         suggestion,
@@ -782,7 +815,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         resolutionSteps: suggestion.resolutionSteps,
         codeExample: suggestion.codeExample,
         preventionMeasures: suggestion.preventionMeasures,
-        confidence: suggestion.confidence,
+        confidence: confidence.score,
+        confidenceReasons: confidence.reasons,
+        warnings,
+        context: {
+          source: errorContext.source?.name,
+          sourceKind: errorContext.source?.label,
+          service: errorContext.service,
+          occurrences: errorContext.occurrences,
+          firstSeen: errorContext.firstSeen,
+          lastSeen: errorContext.lastSeen,
+          nearbyLines: errorContext.nearbyLines.length,
+          runbooks: errorContext.runbooks.map((r) => r.name),
+        },
         provider: suggestion.source,
         impact: suggestion.businessImpact,
         relatedLogs: [],

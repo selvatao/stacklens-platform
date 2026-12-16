@@ -13,6 +13,34 @@ import { CohereProvider } from "./ai/providers/cohere-provider";
 import { KimiProvider } from "./ai/providers/kimi-provider";
 import { credentialService } from "./credential-service";
 
+/** How long one provider may take to answer before the next one is tried. */
+const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS || 25000);
+
+function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+const AI_RETRY_DELAY_MS = Number(process.env.AI_RETRY_DELAY_MS || 2000);
+
+/** Overloaded or rate-limited for a moment, rather than misconfigured. */
+export function isTransientAIError(err: unknown): boolean {
+  const e = err as { status?: number; message?: string } | undefined;
+  if (e?.status === 429 || e?.status === 503 || e?.status === 529) return true;
+  return /\b(429|503|529)\b|high demand|overloaded|temporarily unavailable|try again later/i.test(e?.message ?? "");
+}
+
+/** True when a provider's answer has a real root cause and steps (not a parse-failure placeholder). */
+export function isUsableSuggestion(s: Partial<AISuggestion> | null | undefined): boolean {
+  if (!s || typeof s.rootCause !== "string") return false;
+  const root = s.rootCause.trim();
+  if (!root || /^could not parse ai response/i.test(root)) return false;
+  return Array.isArray(s.resolutionSteps) && s.resolutionSteps.some((step) => typeof step === "string" && step.trim());
+}
+
 export class AIService {
   private providers: LLMProvider[] = [];
   private initialized: boolean = false;
@@ -208,13 +236,15 @@ export class AIService {
       severity: string,
       fullText?: string,
       stackTrace?: string,
-      context?: string
+      context?: string,
+      logContext?: string
     }
   ): Promise<AISuggestion> {
     return this.generateSuggestion(error.message, error.errorType, error.severity, {
       fullText: error.fullText,
       stackTrace: error.stackTrace,
       context: error.context,
+      logContext: error.logContext,
     });
   }
 
@@ -225,7 +255,8 @@ export class AIService {
     additionalContext?: {
       fullText?: string,
       stackTrace?: string,
-      context?: string
+      context?: string,
+      logContext?: string
     }
   ): Promise<AISuggestion> {
     // Ensure providers are initialized
@@ -240,11 +271,30 @@ export class AIService {
     for (const provider of this.providers) {
       try {
         console.log(`🤖 Attempting generation with ${provider.name}...`);
-        const suggestion = await provider.generateSuggestion(prompt);
+        const attempt = () =>
+          withTimeout(
+            provider.generateSuggestion(prompt),
+            AI_TIMEOUT_MS,
+            `${provider.name} did not answer within ${AI_TIMEOUT_MS / 1000}s`,
+          );
+        let suggestion: AISuggestion;
+        try {
+          suggestion = await attempt();
+        } catch (first) {
+          // Free tiers often answer "overloaded, try again" for a few seconds; one short retry usually works.
+          if (!isTransientAIError(first)) throw first;
+          console.warn(`⏳ ${provider.name} is busy; retrying once in ${AI_RETRY_DELAY_MS / 1000}s`);
+          await new Promise((r) => setTimeout(r, AI_RETRY_DELAY_MS));
+          suggestion = await attempt();
+        }
+        // An answer we could not read is a failure, not a suggestion: try the next provider instead.
+        if (!isUsableSuggestion(suggestion)) {
+          throw new Error(`${provider.name} returned an answer that could not be read`);
+        }
         console.log(`✅ ${provider.name} generated suggestion successfully`);
         return { ...suggestion, provider: provider.name };
       } catch (error) {
-        console.warn(`⚠️ ${provider.name} failed:`, error);
+        console.warn(`⚠️ ${provider.name} failed:`, error instanceof Error ? error.message : error);
         // Continue to next provider
       }
     }
@@ -259,7 +309,8 @@ export class AIService {
     additionalContext?: {
       fullText?: string,
       stackTrace?: string,
-      context?: string
+      context?: string,
+      logContext?: string
     }
   ): string {
     let prompt = `As an expert software engineer, analyze this ${severity} ${errorType} error and provide a structured solution:
@@ -271,6 +322,7 @@ Error Message: ${errorText}`;
       additionalContext?.fullText || "",
       additionalContext?.stackTrace || "",
       additionalContext?.context || "",
+      additionalContext?.logContext || "",
     ]
       .join(" ")
       .toLowerCase();
@@ -304,12 +356,39 @@ Error Message: ${errorText}`;
       detectedContext.push("Order Ready Board / ORB integration");
     }
 
+    // Cloud and container signals (Lambda, ECS/Docker, AWS APIs).
+    if (/task timed out after|lambda.*timed out/.test(contextualText)) {
+      detectedContext.push("AWS Lambda timeout (function ran past its configured timeout)");
+    }
+    if (/runtime exited with error: signal: killed|oomkilled|out of memory|outofmemory|javascript heap out of memory|exit code 137|memory size: .* max memory used/.test(contextualText)) {
+      detectedContext.push("process killed for running out of memory (Lambda memory limit or container OOM kill)");
+    }
+    if (/essential container in task exited|ecs task|task stopped/.test(contextualText)) {
+      detectedContext.push("Amazon ECS task stopped");
+    }
+    if (/throttlingexception|rate exceeded|too many requests|toomanyrequestsexception|429/.test(contextualText)) {
+      detectedContext.push("throttling / rate limit");
+    }
+    if (/accessdenied|not authorized to perform|unrecognizedclientexception|expiredtoken/.test(contextualText)) {
+      detectedContext.push("AWS IAM permissions or credentials");
+    }
+    if (/econnrefused|etimedout|econnreset|enotfound|getaddrinfo|socket hang up/.test(contextualText)) {
+      detectedContext.push("network connection to a dependency failed");
+    }
+    if (/enospc|no space left on device|disk (is )?full|inode/.test(contextualText)) {
+      detectedContext.push("disk full (space or inodes)");
+    }
+
     if (detectedContext.length > 0) {
       prompt += `\n\nDetected Context: ${detectedContext.join(", ")}. Base the answer on the observed log signals above, not on a generic template.`;
     }
 
     if (additionalContext?.fullText) {
       prompt += `\n\nFull Log Entry:\n${additionalContext.fullText}`;
+    }
+
+    if (additionalContext?.logContext) {
+      prompt += `\n\n${additionalContext.logContext}\nUse the service, the source and the earlier log lines to explain what led to this error; quote the earlier line that matters most, if any.`;
     }
 
     if (additionalContext?.stackTrace) {
@@ -321,6 +400,13 @@ Error Message: ${errorText}`;
     }
 
     prompt += `\n\nIMPORTANT: Analyze the actual error message and Full Log Entry above first. If the message clearly shows a successful outcome (e.g. "status: OK", "HTTP 200", "OK response"), your rootCause must reflect that this may not be an error condition, not diagnose a failure based on training context alone.
+
+SAFETY RULES for resolutionSteps and codeExample (people may copy them into production systems):
+- Start with read-only checks (inspect, list, measure) before any change.
+- Never recommend, as a routine step, commands that permanently delete data: removing Docker volumes (\`docker system prune --volumes\`, \`docker volume rm\`), \`rm -rf\` on data or broad paths, dropping or truncating database tables, deleting cloud resources, buckets or backups, force-pushing or hard-resetting git.
+- Prefer the narrowest fix: clear one named cache or temp folder, rotate one log, restart one service.
+- If a destructive step is truly the only option, put it last, start that step with "WARNING:", say exactly what will be lost, and say to take a backup first.
+- Do not invent file paths, container names or resource names that are not in the log; use placeholders like <container> instead.
 
 Please provide a response in the following JSON format:
 {

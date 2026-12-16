@@ -10,7 +10,7 @@ export class AnthropicProvider implements LLMProvider {
 
     constructor(apiKey: string) {
         if (apiKey) {
-            this.client = new Anthropic({ apiKey });
+            this.client = new Anthropic({ apiKey, timeout: Number(process.env.AI_TIMEOUT_MS || 25000), maxRetries: 1 });
         }
     }
 
@@ -25,7 +25,8 @@ export class AnthropicProvider implements LLMProvider {
 
         try {
             const message = await this.client.messages.create({
-                max_tokens: 1024,
+                // Room for the full JSON answer; 1024 could cut it off mid-way, which made it unreadable.
+                max_tokens: 4096,
                 messages: [{ role: "user", content: prompt }],
                 model: process.env.ANTHROPIC_MODEL || DEFAULT_MODEL,
             });

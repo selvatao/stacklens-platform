@@ -135,6 +135,30 @@ export function recent(f: TailFilter, limit = 300): LiveLine[] {
   return out.reverse();
 }
 
+/**
+ * The buffered lines that came just before the most recent occurrence of a stored error, from the same source
+ * (and the same service, when known), oldest first. Empty when that occurrence is no longer in the buffer.
+ */
+export function linesBefore(errorId: number, limit = 15): LiveLine[] {
+  let at = -1;
+  for (let i = buffer.length - 1; i >= 0; i--) {
+    if (buffer[i].errorId === errorId) {
+      at = i;
+      break;
+    }
+  }
+  if (at < 0) return [];
+  const anchor = buffer[at];
+  const out: LiveLine[] = [];
+  for (let i = at - 1; i >= 0 && out.length < limit; i--) {
+    const line = buffer[i];
+    if (line.sourceId !== anchor.sourceId) continue;
+    if (anchor.service && line.service !== anchor.service) continue;
+    out.push(line);
+  }
+  return out.reverse();
+}
+
 export function subscribe(fn: (lines: LiveLine[]) => void): () => void {
   emitter.on("lines", fn);
   return () => emitter.off("lines", fn);
