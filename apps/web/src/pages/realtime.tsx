@@ -103,7 +103,8 @@ export default function Realtime() {
 
   // Fetch scenarios on mount
   useEffect(() => {
-    if (!isAuthenticated) {
+    // Scenarios come from the POS demo backend; only needed while the simulation card is shown.
+    if (!isAuthenticated || !SHOW_ERROR_SIMULATION) {
       setScenarios([]);
       return;
     }
@@ -527,7 +528,10 @@ export default function Realtime() {
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">API uptime</p>
-                <p className="text-lg font-semibold">{Math.floor((healthData?.data?.uptime || 0) / 3600)}h</p>
+                <p className="text-lg font-semibold">{(() => {
+                  const mins = Math.floor((healthData?.data?.uptime || 0) / 60);
+                  return mins < 60 ? `${mins}m` : mins < 48 * 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${Math.floor(mins / 1440)}d`;
+                })()}</p>
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Log lines/s</p>
