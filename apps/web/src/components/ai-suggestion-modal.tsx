@@ -31,7 +31,7 @@ import {
   Info,
   FileText,
 } from "lucide-react";
-import { SEVERITY_COLORS } from "@/lib/constants";
+import { SEVERITY_COLORS, withAlpha } from "@/lib/constants";
 import { HealPanel } from "@/components/admin/AutoHeal";
 import { PastFixesPanel } from "@/components/past-fixes-panel";
 import { IncidentLink } from "@/components/incident-link";
@@ -266,9 +266,9 @@ export default function AISuggestionModal({
                   <Badge
                     variant="secondary"
                     style={{
-                      backgroundColor: `${getSeverityColor(error.severity)}20`,
+                      backgroundColor: withAlpha(getSeverityColor(error.severity), 0.12),
                       color: getSeverityColor(error.severity),
-                      borderColor: `${getSeverityColor(error.severity)}40`,
+                      borderColor: withAlpha(getSeverityColor(error.severity), 0.25),
                     }}
                   >
                     {error.severity}

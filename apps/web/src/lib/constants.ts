@@ -5,6 +5,12 @@ export const SEVERITY_COLORS = {
   low: 'hsl(142, 71%, 45%)',
 } as const;
 
+/** A colour from SEVERITY_COLORS made see-through, e.g. for a badge background. */
+export function withAlpha(color: string, alpha: number): string {
+  const m = /^hsl\((.*)\)$/.exec(color.trim());
+  return m ? `hsla(${m[1]}, ${alpha})` : color;
+}
+
 export const SEVERITY_LABELS = {
   critical: 'Critical',
   high: 'High',

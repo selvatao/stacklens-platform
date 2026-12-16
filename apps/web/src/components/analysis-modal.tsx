@@ -33,7 +33,7 @@ import {
   Lightbulb,
   TrendingUp,
 } from "lucide-react";
-import { SEVERITY_COLORS } from "@/lib/constants";
+import { SEVERITY_COLORS, withAlpha } from "@/lib/constants";
 
 interface ErrorLog {
   id: number;
@@ -359,13 +359,9 @@ export default function AnalysisModal({
                     variant="secondary"
                     className="px-3 py-1"
                     style={{
-                      backgroundColor: `${getSeverityColor(
-                        currentError.severity
-                      )}20`,
+                      backgroundColor: withAlpha(getSeverityColor(currentError.severity), 0.12),
                       color: getSeverityColor(currentError.severity),
-                      borderColor: `${getSeverityColor(
-                        currentError.severity
-                      )}40`,
+                      borderColor: withAlpha(getSeverityColor(currentError.severity), 0.25),
                     }}
                   >
                     {currentError.severity}
@@ -753,8 +749,8 @@ export default function AnalysisModal({
                       <Alert>
                         <Activity className="h-4 w-4" />
                         <AlertDescription>
-                          Automatically detected error patterns from recurring
-                          issues in your log files.
+                          Errors from the same log file or log source, grouped by
+                          message, with how often each happened.
                         </AlertDescription>
                       </Alert>
 
@@ -767,28 +763,31 @@ export default function AnalysisModal({
                                   <Badge
                                     variant="secondary"
                                     style={{
-                                      backgroundColor: `${getSeverityColor(
-                                        pattern.severity || "medium"
-                                      )}20`,
+                                      backgroundColor: withAlpha(getSeverityColor(pattern.severity || "medium"), 0.12),
                                       color: getSeverityColor(
                                         pattern.severity || "medium"
                                       ),
-                                      borderColor: `${getSeverityColor(
-                                        pattern.severity || "medium"
-                                      )}40`,
+                                      borderColor: withAlpha(getSeverityColor(pattern.severity || "medium"), 0.25),
                                     }}
                                   >
                                     {pattern.severity || "medium"}
                                   </Badge>
                                   <Badge variant="outline">
-                                    {pattern.frequency || pattern.count || 1}{" "}
-                                    occurrences
+                                    {(() => {
+                                      const n = pattern.frequency || pattern.count || 1;
+                                      return `${n} occurrence${n === 1 ? "" : "s"}`;
+                                    })()}
                                   </Badge>
+                                  {/^([\w.-]{1,30}): /.exec(pattern.pattern || "")?.[1] && (
+                                    <Badge variant="outline" className="font-normal">
+                                      {/^([\w.-]{1,30}): /.exec(pattern.pattern)![1]}
+                                    </Badge>
+                                  )}
                                 </div>
                               </div>
 
                               <h4 className="font-medium mb-2 break-all overflow-hidden max-w-full">
-                                {pattern.pattern ||
+                                {(pattern.pattern || "").replace(/^[\w.-]{1,30}: /, "") ||
                                   pattern.description ||
                                   "Error Pattern"}
                               </h4>

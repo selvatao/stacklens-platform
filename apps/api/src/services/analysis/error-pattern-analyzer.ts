@@ -538,7 +538,8 @@ export class ErrorPatternAnalyzer {
           pattern: patternType,
           errorType: patternType,
           severity: overallSeverity,
-          count: errorList.length,
+          // Errors from log intake are stored once with a count of their repeats; uploads are 1 each.
+          count: errorList.reduce((n, e) => n + Math.max(1, Number(e.occurrences) || 1), 0),
           examples: sortedExamples,
           severityBreakdown: severityCounts,
           firstSeen: errorList[0].createdAt || errorList[0].timestamp,

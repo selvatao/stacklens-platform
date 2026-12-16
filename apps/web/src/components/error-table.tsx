@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Eye, Bot, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { SEVERITY_COLORS } from "@/lib/constants";
+import { SEVERITY_COLORS, withAlpha } from "@/lib/constants";
 
 interface ErrorLog {
   id: number;
@@ -148,9 +148,9 @@ export default function ErrorTable({
                   variant="secondary"
                   className={cn("capitalize", `bg-severity-${error.severity}`)}
                   style={{
-                    backgroundColor: `${getSeverityColor(error.severity)}20`,
+                    backgroundColor: withAlpha(getSeverityColor(error.severity), 0.12),
                     color: getSeverityColor(error.severity),
-                    borderColor: `${getSeverityColor(error.severity)}40`,
+                    borderColor: withAlpha(getSeverityColor(error.severity), 0.25),
                   }}
                 >
                   {error.severity}
