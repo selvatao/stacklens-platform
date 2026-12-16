@@ -266,8 +266,12 @@ app.use((req: any, res: any, next: any) => {
       console.log("✅ AI Analysis Scheduler initialized");
       
       // Initialize Agentic Training Loop
-      agenticTrainingLoop.start(600000); // Every 10 minutes
-      console.log("✅ Agentic Training Loop initialized (Predictive RAG 2.0)");
+      // Opt-in: each cycle sends recent errors to the AI provider and keeps only an internal score, which
+      // used up free AI quota needed for real suggestions.
+      if (process.env.AGENTIC_TRAINING_ENABLED === "true") {
+        agenticTrainingLoop.start(600000); // Every 10 minutes
+        console.log("✅ Agentic Training Loop initialized (Predictive RAG 2.0)");
+      }
     } catch (error) {
       console.warn("⚠️ AI Analysis Scheduler initialization failed:", error);
       console.log("ℹ️ Application will continue without scheduled AI analysis");

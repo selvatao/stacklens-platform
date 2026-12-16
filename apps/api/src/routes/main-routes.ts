@@ -8,8 +8,8 @@ import { LogParser } from "../services/log-parser.js";
 import { logWatcher } from "../services/log-watcher.js";
 import { recordAnalyticsEvent } from "./analyticsRoutes.js";
 import { aiService } from "../services/ai-service.js";
-import { buildErrorContext, contextPrompt } from "../services/ai/error-context.js";
-import { findRiskyCommands, scoreConfidence } from "../services/ai/suggestion-checks.js";
+import { generateErrorSuggestion } from "../services/ai/error-suggestion.js";
+import { findPastFixes, getResolution, MAX_NOTE, reopenError, resolveError } from "../services/ai/past-fixes.js";
 import { MLService } from "../services/ml-service.js";
 import { AuthService } from "../services/auth-service.js";
 import { modelTrainer } from "../services/model-trainer.js";
@@ -750,105 +750,55 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // AI Suggestion for specific error
   app.post("/api/errors/:id/suggestion", requireAuth, async (req: any, res) => {
     try {
-      const { id } = req.params;
-      const error = await storage.getErrorLog(Number(id));
-
-      if (!error) {
-        return res.status(404).json({ message: "Error log not found" });
+      const outcome = await generateErrorSuggestion(Number(req.params.id), {
+        generatedBy: String(req.user?.username || req.user?.id || "unknown"),
+      });
+      if (!outcome.ok) {
+        return res.status(outcome.status).json({ message: outcome.message, retryable: outcome.retryable });
       }
-
-      console.log(`\ud83e\udd16 [AI-Suggestion] Generating suggestion for error ${id}: ${error.message?.substring(0, 100)}...`);
-
-      // Where and how often it happened, the log lines before it, and any auto-heal runbook for it.
-      const errorContext = await buildErrorContext(Number(id), error.message || "");
-      const logContext = contextPrompt(errorContext);
-
-      const errorWithMlData = {
-        ...error,
-        mlConfidence: (error as any).mlConfidence || 0,
-        createdAt: error.createdAt || new Date(),
-        stackTrace: (error as any).stackTrace,
-        context: (error as any).context,
-        logContext: logContext || undefined,
-        cacheScope: errorContext.service ?? "",
-      };
-
-      const startedAt = Date.now();
-      const suggestion = await suggestor.getSuggestion(errorWithMlData as any);
-
-      // A failure is not an answer: report it and save nothing, so the next try starts clean.
-      if (suggestion.source === "fallback") {
-        console.warn(`\u26a0\ufe0f [AI-Suggestion] No analysis produced for error ${id}; nothing saved`);
-        return res.status(503).json({
-          message: "AI analysis is unavailable right now (the AI provider did not answer). Nothing was saved; try again in a minute.",
-          retryable: true,
-        });
-      }
-
-      const warnings = findRiskyCommands([
-        ...(suggestion.resolutionSteps || []),
-        suggestion.codeExample,
-        ...(suggestion.preventionMeasures || []),
-      ]);
-      const confidence = scoreConfidence({
-        source: suggestion.source,
-        modelConfidence: suggestion.confidence,
-        rootCause: suggestion.rootCause,
-        steps: suggestion.resolutionSteps,
-        pastCases: suggestion.historicalIncidents?.length ?? 0,
-        hadLogContext: !!logContext && (!!errorContext.source || errorContext.occurrences > 1),
-        hadStackTrace: !!(error as any).stackTrace,
-      });
-
-      const metrics = await aiResponseEvaluationService.recordSuggestionEvaluation({
-        error: errorWithMlData as any,
-        suggestion,
-        latencyMs: Date.now() - startedAt,
-        metadata: {
-          route: "/api/errors/:id/suggestion",
-          generatedBy: req.user?.username || req.user?.id || "unknown",
-        },
-      });
-      const aiCompatibleSuggestion = {
-        rootCause: suggestion.rootCause,
-        howCaused: suggestion.howCaused,
-        resolutionSteps: suggestion.resolutionSteps,
-        codeExample: suggestion.codeExample,
-        preventionMeasures: suggestion.preventionMeasures,
-        confidence: confidence.score,
-        confidenceReasons: confidence.reasons,
-        warnings,
-        context: {
-          source: errorContext.source?.name,
-          sourceKind: errorContext.source?.label,
-          service: errorContext.service,
-          occurrences: errorContext.occurrences,
-          firstSeen: errorContext.firstSeen,
-          lastSeen: errorContext.lastSeen,
-          nearbyLines: errorContext.nearbyLines.length,
-          runbooks: errorContext.runbooks.map((r) => r.name),
-        },
-        provider: suggestion.source,
-        impact: suggestion.businessImpact,
-        relatedLogs: [],
-        suggestionId: metrics.requestId,
-        metrics,
-      };
-
-      console.log(`\u2705 [AI-Suggestion] Suggestion generated successfully from source: ${suggestion.source}`);
-      console.log(`\ud83d\udcbe [AI-Suggestion] Saving suggestion to database for error ${id}...`);
-
-      await storage.updateErrorLog(Number(id), {
-        aiSuggestion: JSON.stringify(aiCompatibleSuggestion),
-        aiAnalyzed: true,
-        analyzedAt: new Date()
-      });
-      console.log(`\ud83d\udcbe [AI-Suggestion] Suggestion saved to database for error ${id}`);
-
-      res.json(aiCompatibleSuggestion);
+      res.json(outcome.suggestion);
     } catch (error) {
       console.error("Failed to generate suggestion:", error);
       res.status(500).json({ message: "Failed to generate suggestion" });
+    }
+  });
+
+  // What fixed this kind of error before, and whether this one is resolved.
+  app.get("/api/errors/:id/past-fixes", requireAuth, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const resolution = await getResolution(id);
+      if (!resolution) return res.status(404).json({ message: "Error log not found" });
+      res.json({ resolution, fixes: await findPastFixes(id) });
+    } catch (error) {
+      console.error("Failed to load past fixes:", error);
+      res.status(500).json({ message: "Failed to load past fixes" });
+    }
+  });
+
+  // Mark resolved, saying what fixed it; the note is offered the next time the same error appears.
+  app.post("/api/errors/:id/resolve", requireAuth, async (req: any, res) => {
+    try {
+      const note = typeof req.body?.note === "string" ? req.body.note : "";
+      if (!note.trim()) return res.status(400).json({ message: "Say what fixed it, so the next person can reuse it" });
+      if (note.length > MAX_NOTE) return res.status(400).json({ message: `Keep the note under ${MAX_NOTE} characters` });
+      const resolution = await resolveError(Number(req.params.id), req.user?.id, note);
+      if (!resolution) return res.status(404).json({ message: "Error log not found" });
+      res.json({ resolution });
+    } catch (error) {
+      console.error("Failed to resolve error:", error);
+      res.status(500).json({ message: "Failed to resolve error" });
+    }
+  });
+
+  app.post("/api/errors/:id/reopen", requireAuth, async (req: any, res) => {
+    try {
+      const resolution = await reopenError(Number(req.params.id));
+      if (!resolution) return res.status(404).json({ message: "Error log not found" });
+      res.json({ resolution });
+    } catch (error) {
+      console.error("Failed to reopen error:", error);
+      res.status(500).json({ message: "Failed to reopen error" });
     }
   });
 

@@ -33,6 +33,8 @@ import {
 } from "lucide-react";
 import { SEVERITY_COLORS } from "@/lib/constants";
 import { HealPanel } from "@/components/admin/AutoHeal";
+import { PastFixesPanel } from "@/components/past-fixes-panel";
+import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
 
 interface ErrorLog {
   id: number;
@@ -63,29 +65,13 @@ interface ErrorLog {
       occurrences?: number;
       nearbyLines?: number;
       runbooks?: string[];
+      pastFixes?: number;
     };
+    auto?: boolean;
+    generatedAt?: string;
   };
 }
 
-/** A saved "analysis unavailable" placeholder is not an answer: show the Generate button instead. */
-function usableSuggestion(s: ErrorLog["aiSuggestion"] | undefined) {
-  if (!s) return undefined;
-  if (s.provider === "fallback") return undefined;
-  if (!s.confidence && /^Analysis unavailable/i.test(s.rootCause || "")) return undefined;
-  return s;
-}
-
-/** "Based on: AWS CloudWatch Logs · checkout-app · 176 times · 15 earlier log lines" */
-function contextSummary(ctx: NonNullable<ErrorLog["aiSuggestion"]>["context"]): string[] {
-  if (!ctx) return [];
-  const parts: string[] = [];
-  if (ctx.sourceKind) parts.push(ctx.sourceKind);
-  if (ctx.service) parts.push(`service ${ctx.service}`);
-  if (ctx.occurrences && ctx.occurrences > 1) parts.push(`${ctx.occurrences} occurrences`);
-  if (ctx.nearbyLines) parts.push(`${ctx.nearbyLines} earlier log line${ctx.nearbyLines === 1 ? "" : "s"}`);
-  if (ctx.runbooks?.length) parts.push(`auto-heal runbook “${ctx.runbooks.join("”, “")}”`);
-  return parts;
-}
 
 interface AISuggestionModalProps {
   isOpen: boolean;
@@ -307,6 +293,8 @@ export default function AISuggestionModal({
 
           <HealPanel errorId={error.id} />
 
+          <PastFixesPanel errorId={error.id} />
+
           {/* AI Analysis */}
           {suggestion ? (
             <div className="space-y-6">
@@ -326,6 +314,12 @@ export default function AISuggestionModal({
                     <p className="mt-3 text-xs text-muted-foreground">
                       <span className="font-medium">Based on:</span>{" "}
                       {contextSummary(suggestion?.context).join(" · ")}
+                    </p>
+                  )}
+                  {suggestion?.auto && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Analysed automatically when the error first arrived
+                      {suggestion.generatedAt ? ` (${new Date(suggestion.generatedAt).toLocaleString()})` : ""}. Use Regenerate for a fresh analysis.
                     </p>
                   )}
                 </CardContent>

@@ -6,6 +6,7 @@ import { logWatcher } from "../log-watcher.js";
 import { classify, type ClassifiedError, type LineParser, type MinLevel } from "./classify.js";
 import { publish, type LiveOutcome } from "./live-tail.js";
 import { proposeForErrors } from "../heal/heal-service.js";
+import { queueAutoAnalysis } from "../ai/auto-analyze.js";
 import type { DecodedBody } from "./decode.js";
 
 export const SOURCE_KINDS = ["cloudwatch", "fluentbit", "generic"] as const;
@@ -366,6 +367,9 @@ export async function ingest(source: IngestSource, body: DecodedBody): Promise<I
     return errorId ? [{ errorId, message: g.error.message, service: g.error.service }] : [];
   });
   proposeForErrors(healCandidates).catch((err) => console.error("[heal] could not propose actions:", err));
+
+  // New serious errors get their AI suggestion in the background (limited per day; see auto-analyze.ts).
+  queueAutoAnalysis(newGroups.flatMap((g) => (g.savedId ? [{ errorId: g.savedId, severity: g.error.severity }] : [])));
 
   return {
     received: events.length,

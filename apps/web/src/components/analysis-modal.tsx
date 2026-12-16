@@ -9,6 +9,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PastFixesPanel } from "@/components/past-fixes-panel";
+import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ErrorTable from "@/components/error-table";
@@ -407,6 +409,8 @@ export default function AnalysisModal({
             </CardContent>
           </Card>
 
+          <PastFixesPanel errorId={currentError.id} />
+
           {/* Tabs for different views */}
           <Tabs value={activeTab} onValueChange={setActiveTab}>
             <TabsList className="grid w-full grid-cols-4">
@@ -463,7 +467,7 @@ export default function AnalysisModal({
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {currentError.aiSuggestion ? (
+                  {usableSuggestion(currentError.aiSuggestion) ? (
                     <div className="space-y-4">
                       <Alert>
                         <Bot className="h-4 w-4" />
@@ -479,7 +483,36 @@ export default function AnalysisModal({
                           <p className="text-sm text-muted-foreground">
                             {currentError.aiSuggestion.rootCause}
                           </p>
+                          {contextSummary(currentError.aiSuggestion.context).length > 0 && (
+                            <p className="mt-2 text-xs text-muted-foreground">
+                              <span className="font-medium">Based on:</span>{" "}
+                              {contextSummary(currentError.aiSuggestion.context).join(" · ")}
+                            </p>
+                          )}
+                          {currentError.aiSuggestion.auto && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Analysed automatically when the error first arrived.
+                            </p>
+                          )}
                         </div>
+
+                        {!!currentError.aiSuggestion.warnings?.length && (
+                          <Alert variant="destructive">
+                            <AlertDescription>
+                              <p className="font-medium mb-1">
+                                Careful: some steps below can delete data or stop services. Run the read-only checks first and take a backup.
+                              </p>
+                              <ul className="space-y-1">
+                                {currentError.aiSuggestion.warnings.map((w: { command: string; risk: string }, i: number) => (
+                                  <li key={i} className="text-sm">
+                                    <code className="rounded bg-destructive/10 px-1.5 py-0.5 font-mono text-xs break-all">{w.command}</code>
+                                    <span className="ml-2">{w.risk}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </AlertDescription>
+                          </Alert>
+                        )}
 
                         <div>
                           <h4 className="font-medium mb-2">Resolution Steps</h4>
@@ -533,6 +566,11 @@ export default function AnalysisModal({
                             )}
                             %
                           </Badge>
+                          {!!currentError.aiSuggestion.confidenceReasons?.length && (
+                            <span className="text-xs text-muted-foreground">
+                              {currentError.aiSuggestion.confidenceReasons.join(" · ")}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
