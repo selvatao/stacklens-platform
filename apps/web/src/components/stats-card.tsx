@@ -9,6 +9,8 @@ interface StatsCardProps {
   trend?: {
     value: string;
     isPositive: boolean;
+    /** Text after the trend; "from last month" when not given, nothing when empty. */
+    label?: string;
   };
   className?: string;
   isLoading?: boolean;
@@ -62,9 +64,11 @@ export default function StatsCard({
                 trend.value
               )}
             </span>
-            <span className="text-sm text-muted-foreground ml-2">
-              from last month
-            </span>
+            {(trend.label ?? "from last month") && (
+              <span className="text-sm text-muted-foreground ml-2">
+                {trend.label ?? "from last month"}
+              </span>
+            )}
           </div>
         )}
       </CardContent>

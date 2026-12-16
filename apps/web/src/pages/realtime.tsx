@@ -66,9 +66,12 @@ interface RealtimeMetrics {
   timestamp: string;
   total_requests: number;
   error_count: number;
+  warn_count?: number;
   error_rate: number;
-  latency_p50: number;
-  latency_p99: number;
+  /** Always null: received log lines carry no latency. */
+  latency_p50: number | null;
+  latency_p99: number | null;
+  /** Log lines received per second. */
   throughput: number;
 }
 
@@ -204,7 +207,7 @@ export default function Realtime() {
     return alerts.map((a: any) => a.id).sort().join('-');
   }, [alertsData?.data?.alerts]);
 
-  const { data: aiAnalysisData, isFetching: isAiFetching } = useQuery({
+  const { data: aiAnalysisData, isFetching: isAiFetching, refetch: runAiAnalysis } = useQuery({
     queryKey: ["realtime-ai-analysis", alertsKey, selectedWindow],
     queryFn: async () => {
       const alerts = alertsData?.data?.alerts || [];
@@ -224,10 +227,9 @@ export default function Realtime() {
         return { data: { hasErrors: false, analysis: null } };
       }
     },
-    enabled: isAuthenticated,
-    refetchInterval: isAutoRefresh ? 30000 : false, // Refresh AI analysis every 30 seconds (increased from 15s)
-    staleTime: 25000, // Consider data fresh for 25 seconds
-    gcTime: 60000, // Keep data in cache for 1 minute
+    // AI runs only when someone clicks "Analyze with AI": it costs money per call, so it never runs on its own.
+    enabled: false,
+    gcTime: 10 * 60_000,
     placeholderData: (previousData: any) => previousData, // Prevent blinking by keeping previous data while fetching
     retry: false,
   });
@@ -243,9 +245,19 @@ export default function Realtime() {
 
   // Prepare chart data
   const metrics: RealtimeMetrics[] = metricsData?.data?.metrics || [];
-  
+  const windowLabel = selectedWindow === "1min" ? "last minute" : selectedWindow === "5min" ? "last 5 minutes" : "last hour";
+  const timeLabels = metrics
+    .map((m) =>
+      new Date(m.timestamp).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(selectedWindow === "1hour" ? {} : { second: "2-digit" }),
+      }),
+    )
+    .reverse();
+
   const chartData = {
-    labels: metrics.map((m) => m.timestamp).reverse(),
+    labels: timeLabels,
     datasets: [
       {
         label: "Error Rate (%)",
@@ -258,7 +270,7 @@ export default function Realtime() {
         yAxisID: "y",
       },
       {
-        label: "Throughput (req/s)",
+        label: "Lines/s",
         data: metrics.map((m) => m.throughput).reverse(),
         borderColor: "rgb(34, 197, 94)",
         backgroundColor: "rgba(34, 197, 94, 0.1)",
@@ -270,26 +282,24 @@ export default function Realtime() {
     ],
   };
 
-  const latencyChartData = {
-    labels: metrics.map((m) => m.timestamp).reverse(),
+  // Lines received in each step, split by level.
+  const volumeChartData = {
+    labels: timeLabels,
     datasets: [
       {
-        label: "P50 Latency (ms)",
-        data: metrics.map((m) => m.latency_p50).reverse(),
-        borderColor: "rgb(59, 130, 246)",
-        backgroundColor: "rgba(59, 130, 246, 0.1)",
-        borderWidth: 2,
-        fill: true,
-        tension: 0.4,
+        label: "Errors",
+        data: metrics.map((m) => m.error_count).reverse(),
+        backgroundColor: "rgba(239, 68, 68, 0.8)",
       },
       {
-        label: "P99 Latency (ms)",
-        data: metrics.map((m) => m.latency_p99).reverse(),
-        borderColor: "rgb(168, 85, 247)",
-        backgroundColor: "rgba(168, 85, 247, 0.1)",
-        borderWidth: 2,
-        fill: true,
-        tension: 0.4,
+        label: "Warnings",
+        data: metrics.map((m) => m.warn_count ?? 0).reverse(),
+        backgroundColor: "rgba(245, 158, 11, 0.8)",
+      },
+      {
+        label: "Other lines",
+        data: metrics.map((m) => Math.max(0, m.total_requests - m.error_count - (m.warn_count ?? 0))).reverse(),
+        backgroundColor: "rgba(59, 130, 246, 0.5)",
       },
     ],
   };
@@ -314,6 +324,8 @@ export default function Realtime() {
         type: "linear" as const,
         display: true,
         position: "left" as const,
+        beginAtZero: true,
+        suggestedMax: 10,
         title: {
           display: true,
           text: "Error Rate (%)",
@@ -323,9 +335,11 @@ export default function Realtime() {
         type: "linear" as const,
         display: true,
         position: "right" as const,
+        beginAtZero: true,
+        suggestedMax: 1,
         title: {
           display: true,
-          text: "Throughput (req/s)",
+          text: "Lines/s",
         },
         grid: {
           drawOnChartArea: false,
@@ -334,7 +348,7 @@ export default function Realtime() {
     },
   };
 
-  const latencyChartOptions = {
+  const volumeChartOptions = {
     responsive: true,
     interaction: {
       mode: "index" as const,
@@ -347,10 +361,14 @@ export default function Realtime() {
       },
     },
     scales: {
+      x: { stacked: true },
       y: {
+        stacked: true,
+        beginAtZero: true,
+        ticks: { precision: 0 },
         title: {
           display: true,
-          text: "Latency (ms)",
+          text: "Lines",
         },
       },
     },
@@ -358,9 +376,10 @@ export default function Realtime() {
 
   const latestMetric = metricsData?.data?.currentMetric || metrics[metrics.length - 1] || {
     error_rate: 0,
-    latency_p99: 0,
     throughput: 0,
     error_count: 0,
+    warn_count: 0,
+    total_requests: 0,
   };
 
   const alerts: AlertData[] = alertsData?.data?.alerts || [];
@@ -507,16 +526,16 @@ export default function Realtime() {
                 </p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Uptime</p>
+                <p className="text-sm text-muted-foreground">API uptime</p>
                 <p className="text-lg font-semibold">{Math.floor((healthData?.data?.uptime || 0) / 3600)}h</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Messages/s</p>
+                <p className="text-sm text-muted-foreground">Log lines/s</p>
                 <p className="text-lg font-semibold">{(latestMetric?.throughput ?? 0).toFixed(2)}</p>
               </div>
               <div>
-                <p className="text-sm text-muted-foreground">Latency (P99)</p>
-                <p className="text-lg font-semibold">{(latestMetric?.latency_p99 ?? 0).toFixed(0)}ms</p>
+                <p className="text-sm text-muted-foreground">Lines received ({windowLabel})</p>
+                <p className="text-lg font-semibold">{latestMetric?.total_requests ?? 0}</p>
               </div>
             </div>
           </CardContent>
@@ -534,7 +553,31 @@ export default function Realtime() {
             <CardContent>
               <div className="flex items-center space-x-3 text-muted-foreground">
                 <AlertCircle className="h-5 w-5" />
-                <p className="text-sm">No active alerts detected. AI analysis will automatically run when errors are detected.</p>
+                <p className="text-sm">No active alerts. When errors arrive you can ask AI to analyze them here.</p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* AI Error Analysis - Alerts waiting for a click (AI never runs on its own) */}
+        {(Number(alertsData?.data?.alerts?.length) > 0) && (!aiAnalysisData?.data?.hasErrors || !aiAnalysisData?.data?.analysis) && !isAiFetching && (
+          <Card className="border-l-4 border-l-blue-500 bg-gradient-to-br from-blue-50/50 to-indigo-50/50 dark:from-blue-950/20 dark:to-indigo-950/20">
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center space-x-2">
+                <Lightbulb className="h-5 w-5 text-blue-600" />
+                <span>AI Error Analysis (Last {selectedWindow === "1min" ? "1 Minute" : selectedWindow === "5min" ? "5 Minutes" : "1 Hour"})</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-wrap items-center gap-3">
+                <AlertCircle className="h-5 w-5 text-muted-foreground" />
+                <p className="text-sm text-muted-foreground">
+                  {alertsData.data.alerts.length} active alert{alertsData.data.alerts.length === 1 ? "" : "s"}.
+                </p>
+                <Button size="sm" onClick={() => runAiAnalysis()}>
+                  <Lightbulb className="h-4 w-4 mr-1" />
+                  Analyze with AI
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -569,6 +612,9 @@ export default function Realtime() {
                     <span>AI Error Analysis (Last {selectedWindow === "1min" ? "1 Minute" : selectedWindow === "5min" ? "5 Minutes" : "1 Hour"})</span>
                     {isAiFetching && <Loader2 className="h-4 w-4 ml-2 animate-spin text-amber-600/50" />}
                   </CardTitle>
+                  <Button variant="outline" size="sm" className="h-7 text-xs" disabled={isAiFetching} onClick={() => runAiAnalysis()}>
+                    Analyze again
+                  </Button>
                   <Button variant="outline" size="sm" className="h-7 text-xs flex items-center gap-1 bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800">
                     <Workflow className="h-3 w-3" />
                     AI Automation Workflow
@@ -722,38 +768,45 @@ export default function Realtime() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           <StatsCard
             title="Error Rate"
-            value={`${((latestMetric?.error_rate ?? 0)).toFixed(2)}%`}
+            value={`${(latestMetric?.error_rate ?? 0).toFixed(2)}%`}
             icon={AlertTriangle}
             trend={{
-              value: `${(Math.random() * 10 - 5).toFixed(1)}%`,
-              isPositive: (latestMetric?.error_rate ?? 0) < 5,
+              value: `${latestMetric?.error_count ?? 0} of ${latestMetric?.total_requests ?? 0} lines`,
+              isPositive: (latestMetric?.error_rate ?? 0) <= 5,
+              label: windowLabel,
             }}
             className="bg-gradient-to-br from-red-50 to-red-100 border-red-200/50 dark:from-red-950/20 dark:to-red-900/20 dark:border-red-800/30"
           />
           <StatsCard
             title="Throughput"
-            value={`${((latestMetric?.throughput ?? 0)).toFixed(0)} msg/s`}
+            value={`${(latestMetric?.throughput ?? 0).toFixed(2)} lines/s`}
             icon={Zap}
-            trend={{ value: "↑ Active", isPositive: true }}
+            trend={{
+              value: `${latestMetric?.total_requests ?? 0} lines`,
+              isPositive: (latestMetric?.total_requests ?? 0) > 0,
+              label: windowLabel,
+            }}
             className="bg-gradient-to-br from-green-50 to-green-100 border-green-200/50 dark:from-green-950/20 dark:to-green-900/20 dark:border-green-800/30"
           />
           <StatsCard
-            title="P99 Latency"
-            value={`${((latestMetric?.latency_p99 ?? 0)).toFixed(0)} ms`}
-            icon={Clock}
+            title="Warnings"
+            value={latestMetric?.warn_count ?? 0}
+            icon={AlertCircle}
             trend={{
-              value: "Optimal",
-              isPositive: (latestMetric?.latency_p99 ?? 0) < 500,
+              value: "warn lines",
+              isPositive: (latestMetric?.warn_count ?? 0) === 0,
+              label: windowLabel,
             }}
             className="bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200/50 dark:from-purple-950/20 dark:to-purple-900/20 dark:border-purple-800/30"
           />
           <StatsCard
-            title="Total Errors"
+            title="Errors"
             value={latestMetric?.error_count ?? 0}
             icon={TrendingUp}
             trend={{
-              value: `Last ${selectedWindow}`,
+              value: "error and fatal lines",
               isPositive: (latestMetric?.error_count ?? 0) === 0,
+              label: windowLabel,
             }}
             className="bg-gradient-to-br from-orange-50 to-orange-100 border-orange-200/50 dark:from-orange-950/20 dark:to-orange-900/20 dark:border-orange-800/30"
           />
@@ -782,13 +835,13 @@ export default function Realtime() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center space-x-2">
-                <Clock className="h-5 w-5" />
-                <span>Latency Trends</span>
+                <Activity className="h-5 w-5" />
+                <span>Log Volume by Level</span>
               </CardTitle>
             </CardHeader>
             <CardContent>
               {metrics.length > 0 ? (
-                <Line data={latencyChartData} options={latencyChartOptions} />
+                <Bar data={volumeChartData} options={volumeChartOptions} />
               ) : (
                 <div className="h-72 flex items-center justify-center text-muted-foreground">
                   No data available

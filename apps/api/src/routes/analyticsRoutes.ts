@@ -7,6 +7,8 @@ import { errorLogs, logFiles, stores, kiosks, realtimeAiAnalysis } from '@shared
 import { eq, desc, and, gte, lte, sql, like, count } from 'drizzle-orm';
 import { storage } from '../database/database-storage';
 import { EventEmitter } from 'events';
+import { totals as logTotals, series as logSeries, type LineCounts } from '../services/ingest/rates.js';
+import { recent as recentLines } from '../services/ingest/live-tail.js';
 
 const analyticsRouter = Router();
 export const liveMetricsEmitter = new EventEmitter();
@@ -16,9 +18,11 @@ interface Metric {
     timestamp: string;
     total_requests: number;
     error_count: number;
+    warn_count?: number;
     error_rate: number;
-    latency_p50: number;
-    latency_p99: number;
+    /** Null: log lines carry no request latency. */
+    latency_p50: number | null;
+    latency_p99: number | null;
     throughput: number;
 }
 
@@ -38,6 +42,8 @@ interface Alert {
     threshold: number;
     timestamp: string;
     status: 'active' | 'resolved';
+    /** When the condition was last seen; timestamp is when it started. */
+    lastSeen?: string;
     errorTypes?: string[];
     topErrorType?: string;
 }
@@ -86,314 +92,169 @@ async function getRealtimeLogFileId(): Promise<number> {
     }
 }
 
-// 🎯 Startup Seed: Populate initial events from database 
-async function seedRecentEvents() {
-    try {
-        console.log('🌱 [Analytics] Seeding recent events from database...');
-        const oneHourAgo = new Date(Date.now() - 3600000);
-
-        // 1. Get recent errors - Fix: only select available columns
-        const recentErrors = await pgDb
-            .select({
-                message: errorLogs.message,
-                createdAt: errorLogs.createdAt,
-                kioskNumber: errorLogs.kioskNumber,
-                severity: errorLogs.severity,
-                errorType: errorLogs.errorType
-            })
-            .from(errorLogs)
-            .where(gte(errorLogs.createdAt, oneHourAgo))
-            .limit(100);
-
-        const mappedErrors: POSEvent[] = recentErrors.map(err => ({
-            type: 'error',
-            message: err.message || 'System Error',
-            timestamp: err.createdAt?.toISOString() || new Date().toISOString(),
-            source: err.kioskNumber || 'UNKNOWN',
-            severity: err.severity || 'ERROR',
-            category: err.errorType || 'System'
-        }));
-
-        posEvents.push(...mappedErrors);
-
-        // 2. Add some dummy 'checkout' events so error rate isn't 100% on startup
-        // This ensures the dashboard looks healthy initially
-        const dummyCheckouts: POSEvent[] = Array.from({ length: 50 }).map((_, i) => ({
-            type: 'checkout',
-            message: 'Order Completed',
-            timestamp: new Date(Date.now() - Math.random() * 3600000).toISOString(),
-            source: 'SYSTEM_SEED',
-            amount: 45.99 + i
-        }));
-
-        posEvents.push(...mappedErrors, ...dummyCheckouts);
-
-        console.log(`✅ [Analytics] Seeded ${mappedErrors.length} errors and ${dummyCheckouts.length} checkouts into memory.`);
-    } catch (err) {
-        console.error('❌ [Analytics] Failed to seed recent events:', err);
-    }
-}
-
-// Initialize on startup
-seedRecentEvents();
-
-// Periodic cleanup of old events (older than 65 minutes to cleanly support 1h window)
+// Periodic cleanup of old POS events (older than 65 minutes). They no longer drive the Real-time numbers,
+// but AI analysis still reads the most recent ones.
 setInterval(() => {
     const expiredTime = Date.now() - 3900000; // 65 minutes
-    const recentEvents = posEvents.filter(e => {
-        const eventTime = new Date(e.timestamp).getTime();
-        return eventTime >= expiredTime;
-    });
-
-    // Clear and repopulate with recent events only
+    const recentEvents = posEvents.filter(e => new Date(e.timestamp).getTime() >= expiredTime);
     posEvents.length = 0;
     posEvents.push(...recentEvents);
+}, 60000);
 
-    console.log(`🧹 Cleaned up old events. Current count: ${posEvents.length}`);
-}, 60000); // Run every minute
+// The Real-time page's numbers come from the lines received at /api/ingest/logs (see services/ingest/rates.ts).
+// Log lines carry no request latency, so the latency fields are null rather than estimated.
+const WINDOW_MS: Record<string, number> = { '1min': 60_000, '5min': 300_000, '1hour': 3_600_000, '1h': 3_600_000 };
+// How many chart points each window is split into.
+const WINDOW_POINTS: Record<string, number> = { '1min': 6, '5min': 30, '1hour': 60, '1h': 60 };
 
-// 🎯 FIX: Periodic metrics update
-// We'll generate a 1min window metric every 10 seconds (down from 5s)
-// to reduce noise while maintaining responsiveness.
-setInterval(() => {
-    const lastMetric = metrics[metrics.length - 1];
-    const now = Date.now();
+function windowMs(window: string): number {
+    return WINDOW_MS[window] ?? WINDOW_MS['1min'];
+}
 
-    // Check if we have new events or if it's been a while (30s) since last metric
-    const hasRecentEvents = posEvents.some(e => new Date(e.timestamp).getTime() > (lastMetric ? new Date(lastMetric.timestamp).getTime() : 0));
-    const isStale = !lastMetric || (now - new Date(lastMetric.timestamp).getTime() > 30000);
-
-    if (hasRecentEvents || isStale) {
-        const newMetric = generateMetricsFromEvents('1min');
-        metrics.push(newMetric);
-
-        // Keep last 1000 metrics (approx 3 hours of 10s ticks)
-        if (metrics.length > 1000) {
-            metrics.shift();
-        }
-
-        // Update alerts based on new metrics
-        updateAlerts(newMetric);
-
-        // Broadcast live metrics update on periodic tick too
-        liveMetricsEmitter.emit('update', {
-            type: 'metrics_update',
-            data: {
-                currentMetric: newMetric,
-                activeAlerts: alerts.filter(a => a.status === 'active').length,
-                timestamp: new Date().toISOString()
-            }
-        });
-    }
-}, 10000);
-
-// Function to generate metrics from POS events
-// Optimized: now accepts optional DB results for large windows
-function generateMetricsFromEvents(window: string = '1min', dbStats?: any): Metric {
-    if (window === '1h' || window === '24h' || window === '7d') {
-        if (dbStats) {
-            return {
-                window,
-                timestamp: new Date().toISOString(),
-                error_rate: dbStats.errorRate || 0,
-                latency_p50: dbStats.latency_p50 || 15,
-                latency_p99: dbStats.latency_p99 || 45,
-                throughput: dbStats.throughput || 0,
-                error_count: dbStats.totalErrors || 0,
-                total_requests: dbStats.totalEvents || 0
-            };
-        }
-    }
-
-    const now = new Date();
-    const recentEvents = posEvents.filter(e => {
-        const eventTime = new Date(e.timestamp).getTime();
-        let windowMs = 60000;
-        if (window === '5min') windowMs = 300000;
-        else if (window === '1h') windowMs = 3600000;
-        else if (window === '24h') windowMs = 86400000;
-        else if (window === '7d') windowMs = 604800000;
-
-        return eventTime >= Date.now() - windowMs;
-    });
-
-    const errorEvents = recentEvents.filter(e => e.type === 'error');
-    const checkoutEvents = recentEvents.filter(e => e.type === 'checkout');
-
-    const totalRequests = recentEvents.length;
-    const errorCount = errorEvents.length;
-    let errorRate = totalRequests > 0 ? (errorCount / totalRequests) * 100 : 0;
-
-    // 🎯 SMOOTHING: If we have very few events, don't fluctuate wildly
-    // If we only have 1 event and it's an error, don't show 100% immediately if we've been stable
-    if (totalRequests === 1 && metrics.length > 0) {
-        const lastRate = metrics[metrics.length - 1].error_rate;
-        errorRate = (errorRate + lastRate) / 2;
-    }
-
-    // Simulate latency based on request count
-    const latency_p50 = Math.max(10, 50 - (totalRequests / 100));
-    const latency_p99 = Math.max(50, 200 - (totalRequests / 50));
-
-    // Throughput: transactions per second
-    const throughput = totalRequests > 0 ? totalRequests / 60 : 0;
-
+function toMetric(window: string, timestamp: number, spanMs: number, c: LineCounts): Metric {
     return {
         window,
-        timestamp: now.toISOString(),
-        total_requests: totalRequests,
-        error_count: errorCount,
-        error_rate: Math.round(errorRate * 100) / 100,
-        latency_p50: Math.round(latency_p50 * 100) / 100,
-        latency_p99: Math.round(latency_p99 * 100) / 100,
-        throughput: Math.round(throughput * 100) / 100,
+        timestamp: new Date(timestamp).toISOString(),
+        total_requests: c.total,
+        error_count: c.error,
+        warn_count: c.warn,
+        error_rate: c.total > 0 ? Math.round((c.error / c.total) * 10000) / 100 : 0,
+        throughput: Math.round((c.total / (spanMs / 1000)) * 100) / 100,
+        latency_p50: null,
+        latency_p99: null,
     };
+}
+
+/** Totals for the whole window, ending now. */
+function metricFromLogs(window: string): Metric {
+    const ms = windowMs(window);
+    return toMetric(window, Date.now(), ms, logTotals(ms));
+}
+
+/** The window split into steps for the charts, newest first (the page reverses them). */
+function seriesFromLogs(window: string): Metric[] {
+    const ms = windowMs(window);
+    return logSeries(ms, WINDOW_POINTS[window] ?? 6)
+        .map(s => toMetric(window, s.start + s.stepMs, s.stepMs, s))
+        .reverse();
+}
+
+// Every 10 seconds: record the last minute's numbers and update the alerts from them.
+setInterval(() => {
+    const newMetric = metricFromLogs('1min');
+    metrics.push(newMetric);
+    if (metrics.length > 1000) metrics.shift();
+    updateAlerts(newMetric);
+    liveMetricsEmitter.emit('update', {
+        type: 'metrics_update',
+        data: {
+            currentMetric: newMetric,
+            activeAlerts: alerts.filter(a => a.status === 'active').length,
+            timestamp: new Date().toISOString()
+        }
+    });
+}, 10000);
+
+// Alert thresholds on the share of received lines that are errors, over the last minute.
+const ERROR_RATE_ALERT = 5;
+const ERROR_RATE_RESOLVE = 3;
+
+/** Error lines received in the last minute, one entry per service and message, most frequent first. */
+function recentErrorGroups(): Array<{ key: string; service?: string; message: string; count: number; lastSeen: string; fatal: boolean }> {
+    const cutoff = Date.now() - 60_000;
+    const groups = new Map<string, { key: string; service?: string; message: string; count: number; lastSeen: string; fatal: boolean }>();
+    for (const line of recentLines({ minLevel: 'error' }, 2000)) {
+        if (new Date(line.time).getTime() < cutoff) continue;
+        const message = line.message.slice(0, 200);
+        const key = `${line.service ?? line.source}|${message}`;
+        const g = groups.get(key);
+        if (g) {
+            g.count++;
+            g.lastSeen = line.time;
+            g.fatal ||= line.level === 'fatal';
+        } else {
+            groups.set(key, { key, service: line.service ?? line.source, message, count: 1, lastSeen: line.time, fatal: line.level === 'fatal' });
+        }
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count);
+}
+
+function alertId(prefix: string, key: string): string {
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+    return `${prefix}-${(h >>> 0).toString(36)}`;
 }
 
 // Function to update alerts based on metrics
 function updateAlerts(latestMetric: Metric) {
-    // Remove old alerts (older than 65 minutes for active display, to support 1h window)
+    const now = new Date().toISOString();
+
+    // Drop resolved alerts and anything not seen for over 65 minutes.
     const expiredTime = Date.now() - 3900000;
-    const recentAlerts = alerts.filter(a => {
-        const alertTime = new Date(a.timestamp).getTime();
-        return alertTime > expiredTime || a.status === 'resolved';
-    });
-
-    // Clear and repopulate alerts array
+    const kept = alerts.filter(a => a.status === 'active' && new Date(a.lastSeen ?? a.timestamp).getTime() > expiredTime);
     alerts.length = 0;
-    alerts.push(...recentAlerts);
+    alerts.push(...kept);
 
-    console.log(`🔔 Updating alerts. Current active: ${alerts.length}. Latest Metric Error Rate: ${latestMetric.error_rate}`);
+    const errorGroups = recentErrorGroups();
 
-    // Helper to get error rate for a larger window if needed
-    const getStabilizedErrorRate = () => {
-        if (latestMetric.window === '5min') return latestMetric.error_rate;
-        const fiveMinMetrics = metrics.filter(m =>
-            m.window === '1min' &&
-            new Date(m.timestamp).getTime() > Date.now() - 300000
-        );
-        if (fiveMinMetrics.length === 0) return latestMetric.error_rate;
-        const avg = fiveMinMetrics.reduce((sum, m) => sum + m.error_rate, 0) / fiveMinMetrics.length;
-        return avg;
-    };
-
-    const stabilizedErrorRate = getStabilizedErrorRate();
-
-    // Check for high latency alert
-    if (latestMetric.latency_p99 > 200) {
-        const existingAlert = alerts.find(a => a.rule_name === 'High Latency' && a.status === 'active');
-        if (!existingAlert) {
-            alerts.push({
-                id: `alert-${Date.now()}`,
-                rule_name: 'High Latency',
-                severity: 'warning',
-                message: 'Transaction latency exceeded threshold',
-                metric: 'latency_p99',
-                value: latestMetric.latency_p99,
-                threshold: 200,
-                timestamp: new Date().toISOString(),
-                status: 'active'
-            });
-        }
-    }
-
-    // Lowered threshold from 5% to 0.5% for better capture
-    if (latestMetric.error_rate > 0.5 || stabilizedErrorRate > 0.5) {
-        const existingAlert = alerts.find(a => a.rule_name === 'High Error Rate' && a.status === 'active');
-        if (!existingAlert) {
-            // Extract actual error types from recent error events
-            const recentErrors = posEvents.filter(e => e.type === 'error');
-            const errorTypes = Array.from(new Set(
-                recentErrors.map(e => e.action || e.category || 'Unknown Error').filter(Boolean)
-            ));
-            const topErrorType = errorTypes.length > 0 ? errorTypes[0] : 'System Error';
-            const errorTypesSummary = errorTypes.slice(0, 3).join(', ');
-
+    // One alert for the overall error rate, with hysteresis so it doesn't flap.
+    const rateAlert = alerts.find(a => a.rule_name === 'High Error Rate');
+    if (latestMetric.total_requests > 0 && latestMetric.error_rate > ERROR_RATE_ALERT) {
+        const errorTypes = errorGroups.map(g => g.message);
+        const summary = errorGroups.slice(0, 3).map(g => `${g.service}: ${g.message}`).join('; ');
+        const message = `${latestMetric.error_rate.toFixed(1)}% of log lines in the last minute were errors (${latestMetric.error_count} of ${latestMetric.total_requests})${summary ? ` - ${summary}` : ''}`;
+        if (rateAlert) {
+            rateAlert.value = latestMetric.error_rate;
+            rateAlert.message = message;
+            rateAlert.errorTypes = errorTypes;
+            rateAlert.topErrorType = errorTypes[0];
+            rateAlert.lastSeen = now;
+        } else {
             alerts.push({
                 id: `alert-${Date.now()}-errors`,
                 rule_name: 'High Error Rate',
                 severity: 'critical',
-                message: `Error rate exceeded acceptable threshold (${latestMetric.error_rate.toFixed(2)}%) - Top errors: ${errorTypesSummary}`,
+                message,
                 metric: 'error_rate',
                 value: latestMetric.error_rate,
-                threshold: 5,
-                timestamp: new Date().toISOString(),
+                threshold: ERROR_RATE_ALERT,
+                timestamp: now,
+                lastSeen: now,
                 status: 'active',
-                errorTypes: errorTypes,
-                topErrorType: topErrorType
+                errorTypes,
+                topErrorType: errorTypes[0],
             });
+        }
+    } else if (rateAlert && latestMetric.error_rate < ERROR_RATE_RESOLVE) {
+        rateAlert.status = 'resolved';
+    }
+
+    // One alert per distinct error (service and message) seen in the last minute.
+    for (const g of errorGroups) {
+        const id = alertId('error', g.key);
+        const existing = alerts.find(a => a.id === id);
+        if (existing) {
+            existing.value = g.count;
+            existing.lastSeen = g.lastSeen;
         } else {
-            // Update value if already active
-            existingAlert.value = latestMetric.error_rate;
-        }
-    } else if (latestMetric.error_rate < 3 && stabilizedErrorRate < 3) {
-        // Resolve high error rate alert if error rate drops below threshold (with some hysteresis)
-        const activeAlert = alerts.find(a => a.rule_name === 'High Error Rate' && a.status === 'active');
-        if (activeAlert) {
-            activeAlert.status = 'resolved';
+            alerts.push({
+                id,
+                rule_name: g.service ? `Error in ${g.service}` : 'Error',
+                severity: g.fatal ? 'critical' : 'warning',
+                message: g.message,
+                metric: 'individual_error',
+                value: g.count,
+                threshold: 0,
+                timestamp: g.lastSeen,
+                lastSeen: g.lastSeen,
+                status: 'active',
+            });
         }
     }
-
-    // Create individual alerts for each error in the window
-    if (latestMetric.error_count > 0) {
-        // Get recent error events
-        const recentErrors = posEvents.filter(e => e.type === 'error');
-        const now = Date.now();
-
-        recentErrors.forEach((errorEvent, index) => {
-            const errorTime = new Date(errorEvent.timestamp).getTime();
-            if (now - errorTime < 60000) { // Last 1 minute
-                const errorId = `error-${errorTime}-${index}`;
-                const existingErrorAlert = alerts.find(a => a.id === errorId);
-
-                if (!existingErrorAlert) {
-                    const eventSeverity = (errorEvent.severity || '').toUpperCase();
-                    let alertSeverity: 'critical' | 'warning' | 'info' = 'warning';
-
-                    if (eventSeverity === 'CRITICAL' || eventSeverity === 'FATAL') {
-                        alertSeverity = 'critical';
-                    } else if (eventSeverity === 'ERROR') {
-                        alertSeverity = 'critical'; // Treat standard errors as critical for demo/monitoring
-                    } else if (eventSeverity === 'WARN' || eventSeverity === 'WARNING') {
-                        alertSeverity = 'warning';
-                    } else if (eventSeverity === 'INFO') {
-                        alertSeverity = 'info';
-                    }
-
-                    alerts.push({
-                        id: errorId,
-                        rule_name: errorEvent.action || errorEvent.errorType || 'System Error',
-                        severity: alertSeverity,
-                        message: errorEvent.message || 'An error occurred',
-                        metric: 'individual_error',
-                        value: 1,
-                        threshold: 0,
-                        timestamp: errorEvent.timestamp,
-                        status: 'active'
-                    });
-                }
-            }
-        });
-    }
-
-    // Add info alert for successful checkouts
-    if (latestMetric.total_requests > 0) {
-        const checkoutRate = posEvents.filter(e => e.type === 'checkout').length / latestMetric.total_requests;
-        if (checkoutRate > 0.3) {
-            const existingAlert = alerts.find(a => a.rule_name === 'High Activity' && a.status === 'active');
-            if (!existingAlert) {
-                alerts.push({
-                    id: `alert-${Date.now()}-activity`,
-                    rule_name: 'High Activity',
-                    severity: 'info',
-                    message: 'POS system showing high transaction activity',
-                    metric: 'checkout_rate',
-                    value: Math.round(checkoutRate * 100),
-                    threshold: 30,
-                    timestamp: new Date().toISOString(),
-                    status: 'active'
-                });
-            }
+    // Per-error alerts end once that error has not been seen for a minute.
+    for (const a of alerts) {
+        if (a.metric === 'individual_error' && Date.now() - new Date(a.lastSeen ?? a.timestamp).getTime() > 60_000) {
+            a.status = 'resolved';
         }
     }
 }
@@ -542,28 +403,7 @@ Provide JSON:
         posEvents.splice(0, posEvents.length - 2000);
     }
 
-    // Generate new metrics from updated events
-    const newMetric = generateMetricsFromEvents('1min');
-    metrics.push(newMetric);
-
-    // Keep only last 1000 metrics per window
-    if (metrics.length > 1000) {
-        metrics.shift();
-    }
-
-    // Update alerts based on new metrics
-    updateAlerts(newMetric);
-    // --------------------------------
-
-    // Broadcast live metrics update
-    liveMetricsEmitter.emit('update', {
-        type: 'metrics_update',
-        data: {
-            currentMetric: newMetric,
-            activeAlerts: alerts.filter(a => a.status === 'active').length,
-            timestamp: new Date().toISOString()
-        }
-    });
+    // The Real-time numbers and alerts are refreshed every 10 seconds from the received log lines.
 
     return {
         success: true,
@@ -624,123 +464,21 @@ analyticsRouter.get('/live-metrics', (req, res) => {
 });
 
 /**
- * GET /api/analytics/metrics
- * Retrieve metrics for realtime analytics
+ * GET /api/analytics/metrics?window=1min|5min|1hour
+ * Rates of received log lines for the Real-time page: totals for the window and a series for the charts.
  */
 analyticsRouter.get('/metrics', (req, res) => {
     try {
-        const { window = '1min', limit = 20 } = req.query;
-
-        const limitNum = Math.min(parseInt(limit as string) || 20, 1000);
-        const recentMetrics = metrics.slice(-limitNum);
-
-        // Dynamically calculate the aggregated metrics for the requested window
-        let currentMetric;
-        if (window === '1h' || window === '24h' || window === '7d') {
-            // For larger windows, use DB stats for both current metric and trend
-            const now = new Date();
-            const startDate = new Date(now);
-            if (window === '1h') startDate.setHours(startDate.getHours() - 1);
-            else if (window === '24h') startDate.setHours(startDate.getHours() - 24);
-            else if (window === '7d') startDate.setDate(startDate.getDate() - 7);
-
-            const prevStartDate = new Date(startDate);
-            if (window === '1h') prevStartDate.setHours(prevStartDate.getHours() - 1);
-            else if (window === '24h') prevStartDate.setHours(prevStartDate.getHours() - 24);
-            else if (window === '7d') prevStartDate.setDate(prevStartDate.getDate() - 7);
-
-            console.log(`📊 [Metrics] Requesting stats for window: ${window}, startDate: ${startDate?.toISOString()}, now: ${now?.toISOString()}`);
-            Promise.all([
-                storage.getErrorStats(startDate, now),
-                storage.getThroughputTrend(startDate, now),
-                storage.getErrorStats(prevStartDate, startDate) // Previous period for comparison
-            ]).then(([stats, trendData, prevStats]) => {
-                console.log(`📊 [Metrics] DB Stats received for ${window}:`, JSON.stringify({
-                    current: stats.summary,
-                    previous: prevStats.summary,
-                    trendPoints: trendData.length
-                }));
-                const currentMetric = generateMetricsFromEvents(window as string, {
-                    errorRate: stats.summary?.errorRate || 0,
-                    totalErrors: stats.summary?.totalErrors || 0,
-                    totalEvents: stats.summary?.totalEvents || 0,
-                    latency_p50: 22,
-                    latency_p99: 85
-                });
-
-                // Calculate comparison percentage
-                const currentRate = stats.summary?.errorRate || 0;
-                const prevRate = prevStats.summary?.errorRate || 0;
-                const diff = currentRate - prevRate;
-
-                // Map trend data into expected Metric format for the frontend charts
-                const trend = trendData.map((t: any) => ({
-                    window,
-                    timestamp: t.timestamp,
-                    throughput: t.throughput,
-                    error_rate: t.errorRate,
-                    error_count: t.errors,
-                    latency_p50: t.latency * 0.4, // Estimate p50
-                    latency_p99: t.latency,
-                    total_requests: t.throughput
-                }));
-
-                res.json({
-                    success: true,
-                    data: {
-                        window,
-                        currentMetric,
-                        metrics: trend, // For frontend compatibility
-                        trend,
-                        comparison: {
-                            error_rate: {
-                                current: currentRate,
-                                previous: prevRate,
-                                change: diff,
-                                percentageChange: prevRate > 0 ? (diff / prevRate) * 100 : (currentRate > 0 ? 100 : 0)
-                            },
-                            latency: {
-                                current: 22,
-                                previous: 24,
-                                change: -2,
-                                percentageChange: -8.3
-                            },
-                            throughput: {
-                                current: stats.summary?.totalEvents || 0,
-                                previous: prevStats.summary?.totalEvents || 0,
-                                change: (stats.summary?.totalEvents || 0) - (prevStats.summary?.totalEvents || 0),
-                                percentageChange: prevStats.summary?.totalEvents > 0 ? (((stats.summary?.totalEvents || 0) - (prevStats.summary?.totalEvents || 0)) / prevStats.summary?.totalEvents) * 100 : 0
-                            }
-                        },
-                        timestamp: new Date().toISOString()
-                    }
-                });
-            }).catch(err => {
-                console.error(`❌ [Metrics] Window ${window} failure:`, err);
-                const currentMetric = generateMetricsFromEvents(window as string);
-                res.json({ 
-                    success: true, 
-                    data: { 
-                        currentMetric, 
-                        metrics: metrics.slice(-limitNum),
-                        trend: metrics.slice(-limitNum)
-                    } 
-                });
-            });
-            return;
-        }
-        else {
-            currentMetric = generateMetricsFromEvents(window as string);
-        }
-
+        const window = typeof req.query.window === 'string' && WINDOW_MS[req.query.window] ? req.query.window : '1min';
+        const series = seriesFromLogs(window);
         res.json({
             success: true,
             data: {
                 window,
-                metrics: recentMetrics,
-                currentMetric,
+                currentMetric: metricFromLogs(window),
+                metrics: series,
                 timestamp: new Date().toISOString(),
-                total: metrics.length,
+                total: series.length,
             }
         });
     } catch (error) {
@@ -960,18 +698,9 @@ analyticsRouter.get('/health-status', (req, res) => {
     try {
         const uptime = process.uptime();
 
-        // Determine status based on metrics
-        const recentMetrics = metrics.slice(-10);
-        const avgErrorRate = recentMetrics.length > 0
-            ? recentMetrics.reduce((sum, m) => sum + m.error_rate, 0) / recentMetrics.length
-            : 2;
-
-        let status: 'healthy' | 'degraded' | 'offline' = 'healthy';
-        if (avgErrorRate > 5) {
-            status = 'degraded';
-        } else if (avgErrorRate > 10) {
-            status = 'offline';
-        }
+        // From the share of error lines received in the last 5 minutes.
+        const last5 = metricFromLogs('5min');
+        const status: HealthStatus['status'] = last5.error_rate > ERROR_RATE_ALERT ? 'degraded' : 'healthy';
 
         const healthStatus: HealthStatus = {
             status,
@@ -1137,9 +866,8 @@ analyticsRouter.get('/alerts', (req, res) => {
         const windowMs = window === '1min' ? 60000 : window === '5min' ? 300000 : 3600000;
         const cutoffTime = Date.now() - windowMs;
         filteredAlerts = filteredAlerts.filter(a => {
-            const alertTime = new Date(a.timestamp).getTime();
-            // In a specific window view, only show alerts that occurred WITHIN that window
-            return alertTime >= cutoffTime;
+            // In a specific window view, only show alerts seen within that window
+            return new Date(a.lastSeen ?? a.timestamp).getTime() >= cutoffTime;
         });
 
         // Limit results
@@ -1341,30 +1069,26 @@ analyticsRouter.post('/ai-analysis', async (req, res) => {
 
         const metricsSummary = metricsToAnalyze ? {
             errorRate: metricsToAnalyze.error_rate,
-            throughput: metricsToAnalyze.throughput,
-            latencyP99: metricsToAnalyze.latency_p99,
-            latencyP50: metricsToAnalyze.latency_p50,
-            totalRequests: metricsToAnalyze.total_requests,
-            errorCount: metricsToAnalyze.error_count,
+            linesPerSecond: metricsToAnalyze.throughput,
+            linesReceived: metricsToAnalyze.total_requests,
+            errorLines: metricsToAnalyze.error_count,
+            warningLines: metricsToAnalyze.warn_count,
             timestamp: metricsToAnalyze.timestamp,
             window: metricsToAnalyze.window
         } : null;
 
-        // Get recent POS events for additional context (limit to 10 and extract key fields only)
-        const recentPosEvents = posEvents.slice(-10).map(e => ({
-            timestamp: e.timestamp,
-            type: e.type,
-            message: e.message?.substring(0, 150), // Truncate long messages
-            errorCode: e.errorCode,
-            category: e.category,
-            severity: e.severity,
-            component: e.component
-            // Exclude stackTrace, fullText, and other verbose fields
+        // The most recent warning and error lines received, for context (messages are already redacted).
+        const recentLogLines = recentLines({ minLevel: 'warn' }, 15).map(l => ({
+            time: l.time,
+            level: l.level,
+            source: l.source,
+            service: l.service,
+            message: l.message.substring(0, 200),
         }));
 
         // Build comprehensive analysis prompt with all available context
         const analysisPrompt = `
-You are an expert system administrator analyzing a Point of Sale (POS) system. Provide a detailed, actionable analysis.
+You are an expert site reliability engineer analyzing services from the logs they send (servers, containers and Lambda functions). Provide a detailed, actionable analysis.
 
 ACTIVE ALERTS (Count: ${alertsToAnalyze.length}):
 ${JSON.stringify(alertSummary, null, 2)}
@@ -1372,13 +1096,13 @@ ${JSON.stringify(alertSummary, null, 2)}
 CURRENT SYSTEM METRICS:
 ${metricsSummary ? JSON.stringify(metricsSummary, null, 2) : 'No recent metrics available'}
 
-RECENT SYSTEM EVENTS (Last 10):
-${JSON.stringify(recentPosEvents, null, 2)}
+RECENT WARNING AND ERROR LOG LINES (most recent last):
+${JSON.stringify(recentLogLines, null, 2)}
 
 ANALYSIS REQUIREMENTS:
 1. Identify error patterns and their relationships
 2. Determine the root cause with technical depth
-3. Assess business impact (customer experience, revenue, data integrity)
+3. Assess impact on users and dependent services
 4. Provide immediate mitigation steps
 5. Suggest preventive measures for long-term stability
 
@@ -1594,7 +1318,7 @@ Be specific, technical, and actionable. Focus on POS-specific impacts like trans
                 ],
                 estimatedImpact: `${alertsToAnalyze.length} active alert(s) potentially affecting ${criticalCount > 0 ? 'customer transactions and revenue' : 'system reliability'}`,
                 affectedComponents: Array.from(new Set(alertsToAnalyze.map((a: any) => a.rule_name))),
-                relatedLogs: recentPosEvents.filter(e => e.type === 'error').slice(0, 5).map(e => `[${e.timestamp}] ${e.component || e.category || 'system'}: ${e.message}`),
+                relatedLogs: recentLogLines.filter(e => e.level === 'error' || e.level === 'fatal').slice(-5).map(e => `[${e.time}] ${e.service || e.source}: ${e.message}`),
                 resolutionTimeEstimate: criticalCount > 0 ? '15-30 minutes (urgent)' : highCount > 0 ? '30-60 minutes' : '1-2 hours'
             };
             console.log('✅ [AI-Analysis] Fallback analysis generated');

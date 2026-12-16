@@ -12,6 +12,7 @@ import { EventEmitter } from "events";
 import type { RawEvent } from "./decode.js";
 import type { Severity } from "./classify.js";
 import { redact } from "./redact.js";
+import { count } from "./rates.js";
 
 export type LiveLevel = "debug" | "info" | "warn" | "error" | "fatal" | "log";
 
@@ -80,6 +81,9 @@ export function publish(
   receivedAt = new Date(),
 ): number {
   if (events.length === 0) return 0;
+
+  // Every line is counted for the Real-time rates, including any the cap below leaves out of the tail.
+  count(events.map((ev, i) => liveLevel(ev.level, outcomes.get(i)?.severity)), receivedAt.getTime());
 
   // Errors first, then the rest in order, up to the cap; the result is put back in arrival order.
   let picked: number[];
