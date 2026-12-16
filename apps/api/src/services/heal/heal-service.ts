@@ -215,6 +215,44 @@ export async function matchingRunbooks(error: { message: string; service?: strin
   return (await enabledRunbooks()).filter((rb) => runbookMatches(rb, error));
 }
 
+// ---------- master switch ----------
+
+export interface HealSettings {
+  enabled: boolean;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+let settingsCache: { at: number; value: HealSettings } | null = null;
+
+/** Whether auto-heal is on. Off: no new proposals, no approvals, and runners are handed nothing. */
+export async function healSettings(): Promise<HealSettings> {
+  if (settingsCache && Date.now() - settingsCache.at < 5_000) return settingsCache.value;
+  const { rows } = await pool.query(
+    `SELECT s.enabled, u.username AS "updatedByName", s.updated_at AS "updatedAt"
+       FROM heal_settings s LEFT JOIN users u ON u.id = s.updated_by WHERE s.id = 1`,
+  );
+  const value: HealSettings = rows[0] ?? { enabled: true, updatedByName: null, updatedAt: null };
+  settingsCache = { at: Date.now(), value };
+  return value;
+}
+
+export async function setHealEnabled(enabled: boolean, userId?: number): Promise<HealSettings> {
+  await pool.query(
+    `INSERT INTO heal_settings (id, enabled, updated_by, updated_at) VALUES (1, $1, $2, NOW())
+       ON CONFLICT (id) DO UPDATE SET enabled = $1, updated_by = $2, updated_at = NOW()`,
+    [enabled, userId ?? null],
+  );
+  settingsCache = null;
+  console.log(`[heal] auto-heal turned ${enabled ? "on" : "off"}${userId ? ` by user ${userId}` : ""}`);
+  return healSettings();
+}
+
+/** Clears the cached switch (tests). */
+export function _resetHealSettingsCache() {
+  settingsCache = null;
+}
+
 // ---------- actions ----------
 
 export interface ActionRow {
@@ -278,6 +316,7 @@ export async function listActions(opts: { errorId?: number; status?: string; lim
  */
 export async function proposeForErrors(errors: { errorId: number; message: string; service?: string }[]): Promise<number> {
   if (errors.length === 0) return 0;
+  if (!(await healSettings()).enabled) return 0;
   const runbooks = await enabledRunbooks();
   if (runbooks.length === 0) return 0;
   let proposed = 0;
@@ -304,6 +343,10 @@ export async function proposeForErrors(errors: { errorId: number; message: strin
 }
 
 export async function decide(id: number, approve: boolean, userId: number): Promise<ActionRow> {
+  // Rejecting is always allowed; approving waits until auto-heal is on again.
+  if (approve && !(await healSettings()).enabled) {
+    throw new HealError(409, "Auto-heal is turned off. Turn it on to approve fixes, or reject this one.");
+  }
   const { rowCount } = await pool.query(
     `UPDATE heal_actions SET status = $2, decided_by = $3, decided_at = NOW() WHERE id = $1 AND status = 'proposed'`,
     [id, approve ? "approved" : "rejected", userId],
@@ -314,6 +357,8 @@ export async function decide(id: number, approve: boolean, userId: number): Prom
 
 /** Hands a runner its approved actions and marks them running. */
 export async function claimActions(runnerId: number) {
+  // Switched off: approved actions wait here until auto-heal is turned back on.
+  if (!(await healSettings()).enabled) return [];
   const { rows } = await pool.query(
     `UPDATE heal_actions SET status = 'running', started_at = NOW()
       WHERE id IN (SELECT id FROM heal_actions WHERE status = 'approved' AND runner_id = $1

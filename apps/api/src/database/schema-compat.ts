@@ -323,6 +323,16 @@ const COMPATIBILITY_STATEMENTS = [
     )
   `,
   `CREATE INDEX IF NOT EXISTS log_incident_errors_error_idx ON log_incident_errors (error_log_id)`,
+  // Auto-heal master switch: one row. Off = no new proposals, no approvals, nothing handed to runners.
+  `
+    CREATE TABLE IF NOT EXISTS heal_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      updated_by INTEGER REFERENCES users(id),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `,
+  `INSERT INTO heal_settings (id, enabled) VALUES (1, TRUE) ON CONFLICT (id) DO NOTHING`,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

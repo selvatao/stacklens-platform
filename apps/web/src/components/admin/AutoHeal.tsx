@@ -249,6 +249,26 @@ export function AutoHeal() {
     queryFn: () => authenticatedRequest("GET", "/api/heal/actions?status=proposed&limit=50"),
     refetchInterval: 5000,
   });
+  const settings = useQuery<{ enabled: boolean; updatedByName: string | null; updatedAt: string | null }>({
+    queryKey: ["heal-settings"],
+    queryFn: () => authenticatedRequest("GET", "/api/heal/settings"),
+    refetchInterval: 10_000,
+  });
+  const setEnabled = useMutation({
+    mutationFn: (enabled: boolean) => authenticatedRequest("PUT", "/api/heal/settings", { enabled }),
+    onSuccess: (s: { enabled: boolean }) => {
+      qc.setQueryData(["heal-settings"], s);
+      toast({
+        title: s.enabled ? "Auto-heal is on" : "Auto-heal is off",
+        description: s.enabled
+          ? "Runbooks propose fixes again, and approved fixes run."
+          : "No new proposals. Approving is blocked and runners are handed nothing until you turn it back on.",
+      });
+    },
+    onError,
+  });
+  const healOn = settings.data?.enabled ?? true;
+
   const recent = useQuery<{ actions: HealActionRow[] }>({
     queryKey: ["heal-actions", "recent"],
     queryFn: () => authenticatedRequest("GET", "/api/heal/actions?limit=15"),
@@ -356,6 +376,36 @@ export function AutoHeal() {
           suggested by the AI are never run: runbooks can only restart a container or empty a temporary folder.
         </AlertDescription>
       </Alert>
+
+      <Card className={healOn ? "" : "border-amber-300 dark:border-amber-800"}>
+        <CardContent className="flex flex-wrap items-center gap-4 py-4">
+          <Switch
+            id="heal-master"
+            checked={healOn}
+            disabled={settings.isLoading || setEnabled.isPending}
+            onCheckedChange={(on) => {
+              if (!on && !confirm("Turn auto-heal off? No fixes will be proposed or run until it is turned back on.")) return;
+              setEnabled.mutate(on);
+            }}
+            aria-label="Auto-heal on or off"
+          />
+          <div className="min-w-0 flex-1">
+            <label htmlFor="heal-master" className="font-medium">
+              Auto-heal is {healOn ? "on" : "off"}
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {healOn
+                ? "Runbooks propose fixes for matching errors; a person approves each one before it runs."
+                : "No fixes are proposed, approving is blocked, and runners are handed nothing. Fixes that already ran are still checked."}
+              {settings.data?.updatedByName &&
+                ` Turned ${healOn ? "on" : "off"} by ${settings.data.updatedByName}${settings.data.updatedAt ? `, ${when(settings.data.updatedAt)}` : ""}.`}
+            </p>
+          </div>
+          <Badge variant="outline" className={`border-0 ${healOn ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"}`}>
+            {healOn ? "On" : "Off"}
+          </Badge>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

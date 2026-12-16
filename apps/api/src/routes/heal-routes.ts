@@ -15,6 +15,8 @@ import {
   deleteRunner,
   findRunnerByToken,
   HealError,
+  healSettings,
+  setHealEnabled,
   listActions,
   listRunbooks,
   listRunners,
@@ -29,7 +31,8 @@ import {
  *     POST /api/heal/runner/poll                 → approved actions for this runner, now marked running
  *     POST /api/heal/runner/actions/:id/result   { ok, output }
  *   Signed-in users: GET /api/heal/actions (?errorId=, ?status=)
- *   Admins: approve or reject actions; manage runbooks and runners.
+ *   Signed-in users: GET /api/heal/settings   { enabled } — the master switch
+ *   Admins: approve or reject actions; manage runbooks and runners; PUT /api/heal/settings { enabled }.
  */
 const router = Router();
 const admin = [verifyToken, requireAdmin];
@@ -132,6 +135,25 @@ router.delete("/runners/:id", ...admin, async (req, res) => {
   try {
     await deleteRunner(idParam(req));
     res.json({ ok: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// ---------- master switch ----------
+
+router.get("/settings", verifyToken, async (_req, res) => {
+  try {
+    res.json(await healSettings());
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.put("/settings", ...admin, async (req: any, res) => {
+  try {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body ?? {});
+    res.json(await setHealEnabled(enabled, req.user?.id));
   } catch (err) {
     fail(res, err);
   }
