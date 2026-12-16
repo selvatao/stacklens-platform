@@ -4,6 +4,10 @@ import { verifyToken, requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
 
+// Admins only: these settings decide where the server sends messages (any web address saved here is called by
+// the server) and incident alerts use an admin's connection.
+router.use(verifyToken, requireAdmin);
+
 // ==================== SLACK CONFIGURATION ====================
 
 /**
