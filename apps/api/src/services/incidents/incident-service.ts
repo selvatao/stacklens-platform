@@ -367,7 +367,14 @@ export async function explainIncident(id: number) {
   try {
     result = await aiService.generateJSON(explainPrompt(incident.members));
   } catch (err) {
-    throw new IncidentError(503, "AI is unavailable right now (the AI provider did not answer). Nothing was saved; try again in a minute.");
+    const why = err instanceof Error ? err.message : String(err);
+    const busy = /\b(503|429)\b|high demand|overloaded|busy/i.test(why);
+    throw new IncidentError(
+      503,
+      busy
+        ? "The AI provider is overloaded right now (Google reports high demand). Nothing was saved; try again in a few minutes."
+        : "The AI provider did not answer. Nothing was saved; try again in a minute.",
+    );
   }
   const ids = new Set(incident.members.map((m) => m.errorId));
   const d = result.data;

@@ -309,16 +309,19 @@ export class AIService {
     await this.initializeProviders();
     const capable = this.providers.filter((p) => typeof p.generateRawAnalysis === "function");
     if (capable.length === 0) throw new Error("No AI provider that returns JSON is configured");
+    let last = "";
     for (const provider of capable) {
       try {
         const data = await callProvider(provider.name, () => provider.generateRawAnalysis!(prompt));
         if (data && typeof data === "object" && !Array.isArray(data)) return { data, provider: provider.name };
         throw new Error(`${provider.name} did not return a JSON object`);
       } catch (error) {
-        console.warn(`⚠️ ${provider.name} failed:`, error instanceof Error ? error.message : error);
+        last = error instanceof Error ? error.message : String(error);
+        console.warn(`⚠️ ${provider.name} failed:`, last);
       }
     }
-    throw new Error("All AI providers failed to answer");
+    // Keep the last reason (e.g. "503 … high demand") so callers can tell "busy" from "broken".
+    throw new Error(`All AI providers failed to answer: ${last}`);
   }
 
   private buildPrompt(
