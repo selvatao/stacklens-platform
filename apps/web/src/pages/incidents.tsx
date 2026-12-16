@@ -119,8 +119,8 @@ export default function Incidents() {
               <Layers className="h-4 w-4" /> Incidents
             </CardTitle>
             <CardDescription>
-              High and critical errors from log sources that occur while another one is ongoing are grouped. An incident
-              ends after 10 quiet minutes.
+              High and critical errors from log sources that start within 5 minutes of each other are grouped. An
+              incident ends after 10 minutes with none of its errors.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">

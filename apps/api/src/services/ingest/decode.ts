@@ -158,7 +158,32 @@ const PREFIXED_LINE = new RegExp(
   "i",
 );
 
+/**
+ * PostgreSQL's default server log line: `2026-12-16 03:18:44.736 UTC [42] ERROR:  relation "x" does not exist`.
+ * Its levels: LOG and the detail lines (STATEMENT, DETAIL, …) are routine; FATAL ends one session (a failed
+ * login, a refused database) so it counts as an error; PANIC stops the whole server.
+ */
+const POSTGRES_LINE =
+  /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?) (UTC|GMT|[+-]\d\d(?::?\d\d)?|[A-Z]{2,5}) \[\d+\](?: \S+)? (DEBUG\d?|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC|STATEMENT|DETAIL|HINT|CONTEXT|LOCATION|QUERY):\s+([\s\S]*)$/;
+const POSTGRES_LEVEL: Record<string, string> = { WARNING: "warning", ERROR: "error", FATAL: "error", PANIC: "fatal" };
+
+function postgresLine(text: string): { message: string; level: string; timestamp?: Date } | null {
+  const m = POSTGRES_LINE.exec(text);
+  if (!m || !m[4].trim()) return null;
+  const [, ts, zone, level, rest] = m;
+  // Only zones that say exactly what time they mean; others fall back to the shipper's time.
+  const offset = zone === "UTC" || zone === "GMT" ? "Z" : /^[+-]/.test(zone) ? (zone.length === 3 ? `${zone}:00` : zone) : null;
+  const when = offset ? new Date(`${ts.replace(" ", "T")}${offset}`) : undefined;
+  return {
+    message: rest,
+    level: POSTGRES_LEVEL[level] ?? "info",
+    timestamp: when && !Number.isNaN(when.getTime()) ? when : undefined,
+  };
+}
+
 export function splitPrefix(text: string): { message: string; level?: string; timestamp?: Date } {
+  const pg = postgresLine(text);
+  if (pg) return pg;
   const m = PREFIXED_LINE.exec(text);
   if (!m) return { message: text };
   const [, ts, bracketed, bare, rest] = m;

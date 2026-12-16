@@ -62,3 +62,14 @@ test("a level field wins over the text, and Lambda lines are unchanged", () => {
   assert.equal(lambda?.level, "error");
   assert.equal(lambda?.requestId, "aa2b5816-87f1-4297-b6b9-273e9c221b10");
 });
+
+test("PostgreSQL server log lines: level from the line, routine LOG lines are not errors", () => {
+  const log = splitPrefix("2026-12-16 03:18:44.736 UTC [42] LOG:  aborting any active transactions");
+  assert.equal(log.level, "info");
+  const fatal = splitPrefix('2026-12-16 03:20:01.002 UTC [77] FATAL:  database "orders" is not currently accepting connections');
+  assert.equal(fatal.level, "error");
+  assert.equal(fatal.message, 'database "orders" is not currently accepting connections');
+  assert.equal(fatal.timestamp?.toISOString(), "2026-12-16T03:20:01.002Z");
+  assert.equal(splitPrefix("2026-12-16 03:20:01.002 UTC [77] PANIC:  could not write to file").level, "fatal");
+  assert.equal(splitPrefix("2026-12-16 03:20:01 +05:30 [9] WARNING:  out of shared memory").timestamp?.toISOString(), "2026-12-15T21:50:01.000Z");
+});

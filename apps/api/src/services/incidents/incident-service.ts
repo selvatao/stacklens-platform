@@ -4,9 +4,10 @@
  * the errors first appeared.
  *
  * Grouping is rule-based (no AI):
- *  - an error at one of INCIDENT_SEVERITIES (default critical,high) joins the ongoing incident, or starts one
- *  - an incident is ongoing until none of its errors has occurred for INCIDENT_QUIET_MINUTES (default 10);
- *    then it ends, and the next serious error starts a new one
+ *  - a new error at one of INCIDENT_SEVERITIES (default critical,high) joins the ongoing incident that last
+ *    gained a new error within INCIDENT_JOIN_MINUTES (default 5), or starts a new incident
+ *  - repeats of an error keep its own incident ongoing; an incident ends once none of its errors has occurred
+ *    for INCIDENT_QUIET_MINUTES (default 10)
  *  - members are ordered by when they first occurred in the incident (log time), so the first one is
  *    where the trouble started
  * Only incidents with at least two different errors are listed; one error on its own is just an error.
@@ -23,6 +24,7 @@ export const MIN_MEMBERS = 2;
 function settings() {
   return {
     quietMinutes: Math.max(1, Number(process.env.INCIDENT_QUIET_MINUTES || 10)),
+    joinMinutes: Math.max(1, Number(process.env.INCIDENT_JOIN_MINUTES || 5)),
     severities: (process.env.INCIDENT_SEVERITIES || "critical,high").split(",").map((s) => s.trim().toLowerCase()),
   };
 }
@@ -58,11 +60,15 @@ export function mergeTouches(touches: IncidentTouch[], severities: string[]): In
   return [...byId.values()];
 }
 
-/** Records serious errors from one intake batch into the ongoing incident, starting one if needed. */
-export async function trackIncidents(touches: IncidentTouch[]): Promise<number | null> {
-  const { quietMinutes, severities } = settings();
+/**
+ * Records serious errors from one intake batch. An error already in an ongoing incident keeps that incident
+ * going. A new error joins the ongoing incident that last gained a new error within the join window, or
+ * starts a new incident, so a problem that begins long after an earlier one is not lumped into it.
+ */
+export async function trackIncidents(touches: IncidentTouch[]): Promise<number[]> {
+  const { quietMinutes, joinMinutes, severities } = settings();
   const items = mergeTouches(touches, severities);
-  if (items.length === 0) return null;
+  if (items.length === 0) return [];
 
   const client = await pool.connect();
   try {
@@ -70,43 +76,66 @@ export async function trackIncidents(touches: IncidentTouch[]): Promise<number |
     // One writer at a time, so two sources reporting at once do not start two incidents.
     await client.query(`SELECT pg_advisory_xact_lock(hashtext('stacklens-incidents'))`);
 
-    const minAt = new Date(Math.min(...items.map((i) => i.at.getTime())));
-    // Join the incident that is still active (something occurred within the quiet period).
-    const { rows: open } = await client.query(
-      `SELECT id FROM log_incidents
-        WHERE status = 'ongoing' AND last_seen_at > NOW() - make_interval(mins => $1)
-        ORDER BY last_seen_at DESC LIMIT 1`,
-      [quietMinutes],
+    // Ongoing incidents these errors already belong to.
+    const { rows: known } = await client.query(
+      `SELECT DISTINCT ON (ie.error_log_id) ie.error_log_id AS "errorId", i.id
+         FROM log_incident_errors ie JOIN log_incidents i ON i.id = ie.incident_id
+        WHERE ie.error_log_id = ANY($1::int[]) AND i.status = 'ongoing'
+          AND i.last_seen_at > NOW() - make_interval(mins => $2)
+        ORDER BY ie.error_log_id, i.id DESC`,
+      [items.map((i) => i.errorId), quietMinutes],
     );
-    let incidentId: number = open[0]?.id;
-    if (!incidentId) {
-      const { rows } = await client.query(
-        `INSERT INTO log_incidents (status, started_at, last_seen_at, last_joined_at)
-         VALUES ('ongoing', LEAST($1::timestamptz, NOW()), NOW(), NOW()) RETURNING id`,
-        [minAt],
+    const home = new Map<number, number>(known.map((r: any) => [r.errorId, r.id]));
+    const fresh = items.filter((i) => !home.has(i.errorId));
+
+    if (fresh.length) {
+      const { rows: open } = await client.query(
+        `SELECT id FROM log_incidents
+          WHERE status = 'ongoing' AND last_seen_at > NOW() - make_interval(mins => $1)
+            AND last_joined_at > NOW() - make_interval(mins => $2)
+          ORDER BY last_joined_at DESC LIMIT 1`,
+        [quietMinutes, joinMinutes],
       );
-      incidentId = rows[0].id;
+      let target: number = open[0]?.id;
+      if (!target) {
+        const minAt = new Date(Math.min(...fresh.map((i) => i.at.getTime())));
+        const { rows } = await client.query(
+          `INSERT INTO log_incidents (status, started_at, last_seen_at, last_joined_at)
+           VALUES ('ongoing', LEAST($1::timestamptz, NOW()), NOW(), NOW()) RETURNING id`,
+          [minAt],
+        );
+        target = rows[0].id;
+      }
+      for (const f of fresh) home.set(f.errorId, target);
     }
 
-    const { rows: upserted } = await client.query(
-      `INSERT INTO log_incident_errors (incident_id, error_log_id, first_seen_at, last_seen_at, occurrences)
-       SELECT $1, v.id, LEAST(v.at, NOW()), NOW(), v.n
-         FROM unnest($2::int[], $3::timestamptz[], $4::int[]) AS v(id, at, n)
-       ON CONFLICT (incident_id, error_log_id) DO UPDATE SET
-         last_seen_at = NOW(),
-         occurrences = log_incident_errors.occurrences + EXCLUDED.occurrences
-       RETURNING (xmax = 0) AS inserted`,
-      [incidentId, items.map((i) => i.errorId), items.map((i) => i.at), items.map((i) => i.count)],
-    );
-    const joined = upserted.some((r: any) => r.inserted);
-    await client.query(
-      `UPDATE log_incidents SET last_seen_at = NOW(), started_at = LEAST(started_at, $2::timestamptz)
-         ${joined ? ", last_joined_at = NOW()" : ""}
-       WHERE id = $1`,
-      [incidentId, minAt],
-    );
+    const byIncident = new Map<number, IncidentTouch[]>();
+    for (const item of items) {
+      const id = home.get(item.errorId)!;
+      byIncident.set(id, [...(byIncident.get(id) ?? []), item]);
+    }
+    for (const [incidentId, group] of byIncident) {
+      const { rows: upserted } = await client.query(
+        `INSERT INTO log_incident_errors (incident_id, error_log_id, first_seen_at, last_seen_at, occurrences)
+         SELECT $1, v.id, LEAST(v.at, NOW()), NOW(), v.n
+           FROM unnest($2::int[], $3::timestamptz[], $4::int[]) AS v(id, at, n)
+         ON CONFLICT (incident_id, error_log_id) DO UPDATE SET
+           last_seen_at = NOW(),
+           occurrences = log_incident_errors.occurrences + EXCLUDED.occurrences
+         RETURNING (xmax = 0) AS inserted`,
+        [incidentId, group.map((i) => i.errorId), group.map((i) => i.at), group.map((i) => i.count)],
+      );
+      const joined = upserted.some((r: any) => r.inserted);
+      const minAt = new Date(Math.min(...group.map((i) => i.at.getTime())));
+      await client.query(
+        `UPDATE log_incidents SET last_seen_at = NOW()
+           ${joined ? ", last_joined_at = NOW(), started_at = LEAST(started_at, $2::timestamptz)" : ""}
+         WHERE id = $1`,
+        joined ? [incidentId, minAt] : [incidentId],
+      );
+    }
     await client.query("COMMIT");
-    return incidentId;
+    return [...byIncident.keys()];
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
     throw err;
