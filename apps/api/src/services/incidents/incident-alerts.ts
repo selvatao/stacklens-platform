@@ -1,16 +1,19 @@
 /**
- * Slack alerts for incidents (no AI involved):
+ * Slack and email alerts for incidents (no AI involved):
  *  - "new incident" once, when an incident first has two or more different errors
  *  - "incident growing" when more errors join it, at most once every INCIDENT_ALERT_UPDATE_MINUTES (default 15)
  *  - "incident ended" when it goes quiet, or "incident resolved" with the note, once
  *
  * Where alerts go: SLACK_WEBHOOK_URL (or SLACK_BOT_TOKEN with INCIDENT_SLACK_CHANNEL) if set, otherwise the Slack
  * connection an admin saved in StackLens. With neither, nothing is sent.
+ * Email goes to ALERT_EMAIL_TO when RESEND_API_KEY is set (see services/notify/email.ts); an alert counts as sent
+ * when Slack or email took it.
  * Settings: INCIDENT_SLACK_ALERTS=off turns alerts off; STACKLENS_URL adds a "View incident" link.
  */
 import { pool } from "../../database/db.js";
 import { slackService } from "../slack-integration.js";
 import { getIncident, MIN_MEMBERS } from "./incident-service.js";
+import { emailConfigured, html, sendAlertEmail, type AlertEmail } from "../notify/email.js";
 
 type Incident = Awaited<ReturnType<typeof getIncident>>;
 
@@ -94,6 +97,67 @@ export function buildIncidentMessage(incident: Incident, kind: AlertKind, opts: 
   return { text, blocks };
 }
 
+/** The email for an incident: the same facts as the Slack message. Exported for tests. */
+export function buildIncidentEmail(incident: Incident, kind: AlertKind, opts: { baseUrl?: string; newErrors?: number } = {}): AlertEmail {
+  const members = incident.members;
+  const first = members[0];
+  const services = incident.services.length ? incident.services.join(", ") : "unknown service";
+  const severity = worst(incident);
+  const { text: title } = buildIncidentMessage(incident, kind, opts);
+  const heading = title.split(" — ")[0];
+  const subject = `[StackLens] ${heading}`;
+  const link = opts.baseUrl ? `${opts.baseUrl}/incidents?id=${incident.id}` : "";
+
+  const textLines = [heading, ""];
+  const htmlParts = [`<h2 style="margin:0 0 8px;font-family:sans-serif">${html(heading)}</h2>`];
+
+  if (kind === "opened" || kind === "grew") {
+    const facts = `Services: ${services} · worst: ${severity} · started ${new Date(incident.startedAt).toUTCString()}`;
+    textLines.push(facts, "");
+    htmlParts.push(`<p style="font-family:sans-serif;color:#555;margin:0 0 12px">${html(facts)}</p>`);
+    const rows = members.slice(0, MAX_LISTED).map((m, i) => ({
+      when: offset(first.firstSeenAt, m.firstSeenAt),
+      who: m.service || "",
+      sev: m.severity,
+      msg: clip(m.message, 300),
+      times: m.occurrences > 1 ? `×${m.occurrences}` : "",
+      start: i === 0,
+    }));
+    for (const r of rows) textLines.push(`${r.start ? "STARTED HERE " : ""}${r.when} ${r.who ? `${r.who} ` : ""}(${r.sev}) ${r.msg} ${r.times}`.trim());
+    htmlParts.push(
+      `<table style="border-collapse:collapse;font-family:sans-serif;font-size:13px">` +
+        rows
+          .map(
+            (r) =>
+              `<tr><td style="padding:4px 8px;color:#888;white-space:nowrap">${html(r.when)}</td>` +
+              `<td style="padding:4px 8px;white-space:nowrap"><b>${html(r.who)}</b></td>` +
+              `<td style="padding:4px 8px;white-space:nowrap">${html(r.sev)}</td>` +
+              `<td style="padding:4px 8px;font-family:monospace">${r.start ? "<b>Started here:</b> " : ""}${html(r.msg)} ${html(r.times)}</td></tr>`,
+          )
+          .join("") +
+        `</table>`,
+    );
+    if (members.length > MAX_LISTED) {
+      textLines.push(`…and ${members.length - MAX_LISTED} more`);
+      htmlParts.push(`<p style="font-family:sans-serif">…and ${members.length - MAX_LISTED} more</p>`);
+    }
+  } else if (kind === "resolved" && incident.resolution?.note) {
+    const note = clip(incident.resolution.note, 1000);
+    textLines.push(`Note: ${note}`);
+    htmlParts.push(`<blockquote style="font-family:sans-serif;border-left:3px solid #ccc;margin:0;padding-left:8px">${html(note)}</blockquote>`);
+  } else if (kind === "ended") {
+    const more = `${members.length} errors across ${services}. Still open in StackLens until someone resolves it.`;
+    textLines.push(more);
+    htmlParts.push(`<p style="font-family:sans-serif">${html(more)}</p>`);
+  }
+
+  if (link) {
+    textLines.push("", `View incident: ${link}`);
+    htmlParts.push(`<p style="font-family:sans-serif"><a href="${html(link)}">View incident #${incident.id}</a></p>`);
+  }
+  return { subject, text: textLines.join("\n"), html: htmlParts.join("\n") };
+}
+
 /** An admin's saved Slack connection, used when no Slack setting is in the environment. */
 async function adminSlackUser(): Promise<number | undefined> {
   const { rows } = await pool.query(
@@ -107,17 +171,26 @@ async function adminSlackUser(): Promise<number | undefined> {
 
 let warnedNoSlack = false;
 
-async function send(message: { text: string; blocks: any[] }): Promise<boolean> {
+async function sendSlack(message: { text: string; blocks: any[] }): Promise<boolean> {
   const { channel } = settings();
   const fromEnv = !!(process.env.SLACK_WEBHOOK_URL || (process.env.SLACK_BOT_TOKEN && channel));
   const userId = fromEnv ? undefined : await adminSlackUser().catch(() => undefined);
   if (!fromEnv && !userId) {
-    if (!warnedNoSlack) console.log("[incidents] Slack is not connected; incident alerts are not sent");
+    if (!warnedNoSlack && !emailConfigured()) console.log("[incidents] Neither Slack nor email is set up; incident alerts are not sent");
     warnedNoSlack = true;
     return false;
   }
   warnedNoSlack = false;
-  return slackService.postMessage({ channel, text: message.text, blocks: message.blocks }, userId);
+  return slackService.postMessage({ channel, text: message.text, blocks: message.blocks }, userId).catch(() => false);
+}
+
+/** Sends one alert to Slack and email. True when either took it. */
+async function send(incident: Incident, kind: AlertKind, opts: { baseUrl?: string; newErrors?: number }): Promise<boolean> {
+  const [slack, email] = await Promise.all([
+    sendSlack(buildIncidentMessage(incident, kind, opts)),
+    sendAlertEmail(buildIncidentEmail(incident, kind, opts)),
+  ]);
+  return slack || email;
 }
 
 /** Announces incidents that now have enough errors, and growth since the last alert. */
@@ -136,7 +209,7 @@ export async function alertIncidents(ids: number[]): Promise<void> {
       [id, count],
     );
     if (opened.rowCount) {
-      if (!(await send(buildIncidentMessage(incident, "opened", { baseUrl })))) {
+      if (!(await send(incident, "opened", { baseUrl }))) {
         // Not sent: let the next batch try again.
         await pool.query(`UPDATE log_incidents SET alerted_at = NULL, alerted_members = 0, last_alert_at = NULL WHERE id = $1`, [id]);
       }
@@ -152,7 +225,7 @@ export async function alertIncidents(ids: number[]): Promise<void> {
       [id, count, updateMinutes],
     );
     if (grew.rowCount) {
-      await send(buildIncidentMessage(incident, "grew", { baseUrl, newErrors: count - grew.rows[0].before }));
+      await send(incident, "grew", { baseUrl, newErrors: count - grew.rows[0].before });
     }
   }
 }
@@ -166,5 +239,5 @@ export async function alertIncidentClosed(id: number, kind: "ended" | "resolved"
     [id],
   );
   if (!claimed.rowCount) return;
-  await send(buildIncidentMessage(await getIncident(id), kind, { baseUrl }));
+  await send(await getIncident(id), kind, { baseUrl });
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildIncidentMessage } from "./incident-alerts.js";
+import { buildIncidentMessage, buildIncidentEmail } from "./incident-alerts.js";
 
 const incident: any = {
   id: 7,
@@ -33,4 +33,18 @@ test("growing, ended and resolved alerts say what changed; no link without STACK
   assert.match(resolved.text, /resolved by devadmin/);
   assert.match(JSON.stringify(resolved.blocks), /re-enabled connections/);
   assert.doesNotMatch(JSON.stringify(resolved.blocks), /View incident/);
+});
+
+test("the incident email has the same facts as Slack, escaped for HTML, with a link", () => {
+  const email = buildIncidentEmail(incident, "opened", { baseUrl: "https://stacklens.test" });
+  assert.equal(email.subject, "[StackLens] New incident #7: 2 errors across 2 services");
+  assert.match(email.text, /STARTED HERE \+0s orders-db \(high\) database "orders" is not <accepting> connections ×4/);
+  assert.match(email.text, /\+1s orders-db-client \(critical\) Database connection failed/);
+  assert.match(email.html, /&lt;accepting&gt;/);
+  assert.doesNotMatch(email.html, /<accepting>/);
+  assert.match(email.html, /href="https:\/\/stacklens.test\/incidents\?id=7"/);
+  const resolved = buildIncidentEmail({ ...incident, status: "resolved", resolution: { by: "devadmin", note: "re-enabled connections" } }, "resolved");
+  assert.equal(resolved.subject, "[StackLens] Incident #7 resolved by devadmin");
+  assert.match(resolved.text, /Note: re-enabled connections/);
+  assert.doesNotMatch(resolved.text, /View incident/);
 });

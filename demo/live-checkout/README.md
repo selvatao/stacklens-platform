@@ -49,7 +49,8 @@ Open StackLens in two tabs: **Real-time** (or All Errors) and **Admin → Integr
 | 4. Approve | Click **Approve** | Runner empties the folder; orders save again; after about a minute the action shows **Fixed** |
 | 5. Database down | `./break.sh db` | `Database connection failed: … orders-db:5432` → approve "Restart container orders-db" → orders resume |
 | 6. Jammed service | `./break.sh stuck` | `Worker pool exhausted` → approve "Restart container checkout-app" → healthy again |
-| 7. Not everything is a runbook | Wait for a `Payment gateway timeout` (every ~2 min) | Open it, click **AI suggestion**: AI helps a person, but its commands are never run |
+| 7. Incident | `./break.sh reset`, wait for orders to save, then `./break.sh incident` | Database errors, then 20 s later `Worker pool exhausted`. **Incidents** shows one incident with the database error marked *Started here*, Slack/email get "New incident". Approve both restarts; after 10 quiet minutes it ends |
+| 8. Not everything is a runbook | Wait for a `Payment gateway timeout` (every ~2 min) | Open it, click **AI suggestion**: AI helps a person, but its commands are never run |
 
 Points worth saying out loud:
 
@@ -57,6 +58,21 @@ Points worth saying out loud:
 - The runner only connects **out** to StackLens; nothing connects in. It acts only on the containers it was started with.
 - StackLens **checks the fix worked**. If the error keeps coming after the action, it is marked "didn't help" and escalated.
 - The same StackLens also takes **AWS Lambda / CloudWatch** logs (forwarder Lambda): show a `stacklens-test` error next to the Docker ones.
+
+## Email alerts (optional)
+
+StackLens emails incident alerts (new, growing, ended, resolved) and auto-heal actions that didn't fix the error.
+It sends through [Resend](https://resend.com)'s HTTP API, so it works on hosts that block SMTP. Set these on the
+StackLens service (on Render: **Environment**), then redeploy:
+
+| Variable | Value |
+|---|---|
+| `RESEND_API_KEY` | an API key from Resend |
+| `ALERT_EMAIL_TO` | who gets alerts, comma-separated |
+| `ALERT_EMAIL_FROM` | optional. Without it, mail comes from `onboarding@resend.dev`, which Resend only delivers to the address that owns the Resend account; verify a domain in Resend to send to anyone else |
+| `STACKLENS_URL` | optional: adds a "View incident" link |
+
+Without a key or a recipient nothing is sent; `ALERT_EMAIL=off` turns it off.
 
 ## Reset and stop
 

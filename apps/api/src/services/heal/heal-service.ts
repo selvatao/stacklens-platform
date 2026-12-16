@@ -377,16 +377,29 @@ export async function verifyDue(): Promise<{ fixed: number; notFixed: number }> 
 
 async function escalate(r: { id: number; runbookName: string; target: string; message: string; severity: string; errorType: string }) {
   console.warn(`[heal] Action #${r.id} (${r.runbookName} on ${r.target}) did not stop the error: ${r.message.slice(0, 200)}`);
+  const summary = `Auto-heal "${r.runbookName}" ran on ${r.target} but the error is still happening`;
   try {
     const { slackService } = await import("../slack-integration.js");
     await slackService.notifyError({
       severity: r.severity || "high",
       errorType: r.errorType || "Auto-heal",
-      message: `Auto-heal "${r.runbookName}" ran on ${r.target} but the error is still happening: ${r.message.slice(0, 300)}`,
+      message: `${summary}: ${r.message.slice(0, 300)}`,
     });
   } catch {
     // Slack not configured: the action stays marked "not fixed" on the page.
   }
+  const { sendAlertEmail, html } = await import("../notify/email.js");
+  const base = (process.env.STACKLENS_URL || "").replace(/\/+$/, "");
+  const error = r.message.slice(0, 1000);
+  await sendAlertEmail({
+    subject: `[StackLens] Auto-heal did not fix: ${r.runbookName} on ${r.target}`,
+    text: `${summary}.\n\nError: ${error}\nAction #${r.id}, severity ${r.severity || "high"}.${base ? `\n\nReview it: ${base}/admin` : ""}`,
+    html:
+      `<h2 style="font-family:sans-serif;margin:0 0 8px">${html(summary)}</h2>` +
+      `<p style="font-family:sans-serif">Action #${r.id}, severity ${html(r.severity || "high")}.</p>` +
+      `<pre style="background:#f6f6f6;padding:8px;white-space:pre-wrap">${html(error)}</pre>` +
+      (base ? `<p style="font-family:sans-serif"><a href="${html(base)}/admin">Open StackLens</a></p>` : ""),
+  });
 }
 
 let timer: NodeJS.Timeout | null = null;
