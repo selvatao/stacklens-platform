@@ -34,6 +34,7 @@ import {
 import { SEVERITY_COLORS } from "@/lib/constants";
 import { HealPanel } from "@/components/admin/AutoHeal";
 import { PastFixesPanel } from "@/components/past-fixes-panel";
+import { IncidentLink } from "@/components/incident-link";
 import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
 
 interface ErrorLog {
@@ -290,6 +291,8 @@ export default function AISuggestionModal({
               </div>
             </CardContent>
           </Card>
+
+          <IncidentLink errorId={error.id} />
 
           <HealPanel errorId={error.id} />
 

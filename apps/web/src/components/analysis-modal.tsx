@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PastFixesPanel } from "@/components/past-fixes-panel";
+import { IncidentLink } from "@/components/incident-link";
 import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -408,6 +409,8 @@ export default function AnalysisModal({
               </div>
             </CardContent>
           </Card>
+
+          <IncidentLink errorId={currentError.id} />
 
           <PastFixesPanel errorId={currentError.id} />
 

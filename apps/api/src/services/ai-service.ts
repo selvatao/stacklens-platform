@@ -33,6 +33,20 @@ export function isTransientAIError(err: unknown): boolean {
   return /\b(429|503|529)\b|high demand|overloaded|temporarily unavailable|try again later/i.test(e?.message ?? "");
 }
 
+/** One provider call with the time limit, and one short retry when the provider is only busy. */
+async function callProvider<T>(name: string, call: () => Promise<T>): Promise<T> {
+  const attempt = () => withTimeout(call(), AI_TIMEOUT_MS, `${name} did not answer within ${AI_TIMEOUT_MS / 1000}s`);
+  try {
+    return await attempt();
+  } catch (first) {
+    // Free tiers often answer "overloaded, try again" for a few seconds; one short retry usually works.
+    if (!isTransientAIError(first)) throw first;
+    console.warn(`⏳ ${name} is busy; retrying once in ${AI_RETRY_DELAY_MS / 1000}s`);
+    await new Promise((r) => setTimeout(r, AI_RETRY_DELAY_MS));
+    return attempt();
+  }
+}
+
 /** True when a provider's answer has a real root cause and steps (not a parse-failure placeholder). */
 export function isUsableSuggestion(s: Partial<AISuggestion> | null | undefined): boolean {
   if (!s || typeof s.rootCause !== "string") return false;
@@ -271,22 +285,7 @@ export class AIService {
     for (const provider of this.providers) {
       try {
         console.log(`🤖 Attempting generation with ${provider.name}...`);
-        const attempt = () =>
-          withTimeout(
-            provider.generateSuggestion(prompt),
-            AI_TIMEOUT_MS,
-            `${provider.name} did not answer within ${AI_TIMEOUT_MS / 1000}s`,
-          );
-        let suggestion: AISuggestion;
-        try {
-          suggestion = await attempt();
-        } catch (first) {
-          // Free tiers often answer "overloaded, try again" for a few seconds; one short retry usually works.
-          if (!isTransientAIError(first)) throw first;
-          console.warn(`⏳ ${provider.name} is busy; retrying once in ${AI_RETRY_DELAY_MS / 1000}s`);
-          await new Promise((r) => setTimeout(r, AI_RETRY_DELAY_MS));
-          suggestion = await attempt();
-        }
+        const suggestion = await callProvider(provider.name, () => provider.generateSuggestion(prompt));
         // An answer we could not read is a failure, not a suggestion: try the next provider instead.
         if (!isUsableSuggestion(suggestion)) {
           throw new Error(`${provider.name} returned an answer that could not be read`);
@@ -300,6 +299,26 @@ export class AIService {
     }
 
     throw new Error('All AI providers failed to generate a suggestion');
+  }
+
+  /**
+   * Sends a prompt that asks for a JSON object and returns the parsed object, trying each provider that
+   * supports free-form JSON answers in turn. Throws when none answers with an object.
+   */
+  async generateJSON(prompt: string): Promise<{ data: Record<string, any>; provider: string }> {
+    await this.initializeProviders();
+    const capable = this.providers.filter((p) => typeof p.generateRawAnalysis === "function");
+    if (capable.length === 0) throw new Error("No AI provider that returns JSON is configured");
+    for (const provider of capable) {
+      try {
+        const data = await callProvider(provider.name, () => provider.generateRawAnalysis!(prompt));
+        if (data && typeof data === "object" && !Array.isArray(data)) return { data, provider: provider.name };
+        throw new Error(`${provider.name} did not return a JSON object`);
+      } catch (error) {
+        console.warn(`⚠️ ${provider.name} failed:`, error instanceof Error ? error.message : error);
+      }
+    }
+    throw new Error("All AI providers failed to answer");
   }
 
   private buildPrompt(

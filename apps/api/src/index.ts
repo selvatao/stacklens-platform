@@ -18,6 +18,7 @@ import pagerdutyRoutes from "./routes/pagerduty-routes.js";
 import integrationSyncRoutes from "./routes/integration-sync-routes.js";
 import ingestRoutes from "./routes/ingest-routes.js";
 import healRoutes from "./routes/heal-routes.js";
+import incidentRoutes from "./routes/incident-routes.js";
 import { setupVite, serveStatic, log } from "./vite.js";
 import { agenticTrainingLoop } from "./services/agents/agentic-training-loop.js";
 import { ensureIntegrationSchemaCompatibility } from "./database/schema-compat.js";
@@ -185,6 +186,7 @@ app.use((req: any, res: any, next: any) => {
     app.use("/api/integrations", integrationSyncRoutes);
     app.use("/api/ingest", ingestRoutes);
     app.use("/api/heal", healRoutes);
+    app.use("/api/incidents", incidentRoutes);
     app.use(enhancedMlRoutes);
 
     // Then register the main catch-all and feature routers
@@ -298,6 +300,8 @@ app.use((req: any, res: any, next: any) => {
     try {
       const { startHealVerifier } = await import("./services/heal/heal-service.js");
       startHealVerifier();
+      const { startIncidentJob } = await import("./services/incidents/incident-service.js");
+      startIncidentJob();
     } catch (err) {
       console.warn("⚠️ Auto-heal verifier not started:", err);
     }

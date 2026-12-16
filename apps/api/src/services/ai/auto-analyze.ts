@@ -7,7 +7,7 @@
  * time with a pause in between. The queue is in memory: errors waiting when the server restarts are simply
  * analysed on demand instead.
  *
- * Settings: AUTO_ANALYZE_PER_DAY (default 30; 0 turns it off), AUTO_ANALYZE_SEVERITIES (default critical,high),
+ * Settings: AUTO_ANALYZE_PER_DAY (default 0 = off; e.g. 30 turns it on with that daily limit), AUTO_ANALYZE_SEVERITIES (default critical,high),
  * AUTO_ANALYZE_GAP_MS (default 5000).
  */
 import { pool } from "../../database/db.js";
@@ -20,7 +20,8 @@ const RETRY_AFTER_MS = Number(process.env.AUTO_ANALYZE_RETRY_MS || 60_000);
 
 function settings() {
   return {
-    perDay: Math.max(0, Number(process.env.AUTO_ANALYZE_PER_DAY ?? 30) || 0),
+    // Off unless set: AI calls cost money, so analysis runs on request by default.
+    perDay: Math.max(0, Number(process.env.AUTO_ANALYZE_PER_DAY ?? 0) || 0),
     severities: (process.env.AUTO_ANALYZE_SEVERITIES || "critical,high").split(",").map((s) => s.trim().toLowerCase()),
     gapMs: Number(process.env.AUTO_ANALYZE_GAP_MS || 5000),
   };

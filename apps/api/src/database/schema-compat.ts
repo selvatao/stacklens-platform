@@ -287,6 +287,37 @@ const COMPATIBILITY_STATEMENTS = [
   `,
   `CREATE INDEX IF NOT EXISTS heal_actions_status_idx ON heal_actions (status)`,
   `CREATE INDEX IF NOT EXISTS heal_actions_error_idx ON heal_actions (error_log_id)`,
+  // Incidents: serious errors from log sources that happen close together, across services, grouped so
+  // the first failure and its knock-on effects can be seen (and analysed) as one problem.
+  `
+    CREATE TABLE IF NOT EXISTS log_incidents (
+      id SERIAL PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'ongoing',
+      started_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      last_joined_at TIMESTAMPTZ NOT NULL,
+      ended_at TIMESTAMPTZ,
+      ai_summary TEXT,
+      summarized_at TIMESTAMPTZ,
+      summarized_members INTEGER NOT NULL DEFAULT 0,
+      resolved_at TIMESTAMPTZ,
+      resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      resolution_note TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `,
+  `CREATE INDEX IF NOT EXISTS log_incidents_status_idx ON log_incidents (status, last_seen_at DESC)`,
+  `
+    CREATE TABLE IF NOT EXISTS log_incident_errors (
+      incident_id INTEGER NOT NULL REFERENCES log_incidents(id) ON DELETE CASCADE,
+      error_log_id INTEGER NOT NULL REFERENCES error_logs(id) ON DELETE CASCADE,
+      first_seen_at TIMESTAMPTZ NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      occurrences INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (incident_id, error_log_id)
+    )
+  `,
+  `CREATE INDEX IF NOT EXISTS log_incident_errors_error_idx ON log_incident_errors (error_log_id)`,
 ];
 
 export async function ensureIntegrationSchemaCompatibility(): Promise<void> {

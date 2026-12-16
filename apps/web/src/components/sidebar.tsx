@@ -23,6 +23,7 @@ import {
   Database,
   Cable,
   BarChart3,
+  Layers,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -35,6 +36,7 @@ const navigation = [
   { name: "Upload Files", href: "/upload", icon: Upload },
   { name: "Real-time", href: "/realtime", icon: Activity },
   { name: "All Errors", href: "/all-errors", icon: List },
+  { name: "Incidents", href: "/incidents", icon: Layers },
   { name: "Analysis History", href: "/analysis-history", icon: History },
   { name: "Training Upload", href: "/training-upload", icon: Database },
   { name: "Integration Sync", href: "/integration-sync", icon: Cable },

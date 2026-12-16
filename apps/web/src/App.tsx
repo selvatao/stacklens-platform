@@ -15,6 +15,7 @@ import { FirebaseAuthWrapper } from "@/components/firebase-auth-wrapper";
 import Dashboard from "@/pages/dashboard";
 import Upload from "@/pages/upload";
 import AllErrors from "@/pages/all-errors";
+import Incidents from "@/pages/incidents";
 import AnalysisHistory from "@/pages/analysis-history";
 import AIAnalysis from "@/pages/ai-analysis";
 import EnhancedAIAnalysis from "@/pages/enhanced-ai-analysis";
@@ -90,6 +91,7 @@ function Router() {
       <Route path="/ai-dashboard" component={AIEnhancedDashboard} />
       <Route path="/upload" component={Upload} />
       <Route path="/all-errors" component={AllErrors} />
+      <Route path="/incidents" component={Incidents} />
       <Route path="/analysis-history" component={AnalysisHistory} />
       <Route path="/ai-analysis" component={AIAnalysis} />
       <Route path="/enhanced-ai-analysis" component={EnhancedAIAnalysis} />

@@ -43,6 +43,25 @@ export class AnthropicProvider implements LLMProvider {
         }
     }
 
+    /** Any JSON object the prompt asks for (used for incident summaries). */
+    async generateRawAnalysis(prompt: string): Promise<any> {
+        if (!this.client) {
+            throw new Error("Anthropic provider not configured");
+        }
+        const message = await this.client.messages.create({
+            max_tokens: 4096,
+            messages: [{ role: "user", content: prompt }],
+            model: process.env.ANTHROPIC_MODEL || DEFAULT_MODEL,
+        });
+        const textBlock = message.content.find((block) => block.type === "text");
+        if (!textBlock || textBlock.type !== "text") {
+            throw new Error("Unexpected response type from Anthropic");
+        }
+        const jsonMatch = textBlock.text.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error("No JSON found in Anthropic response");
+        return JSON.parse(jsonMatch[0]);
+    }
+
     private parseResponse(text: string): AISuggestion {
         try {
             const jsonMatch = text.match(/\{[\s\S]*\}/);
