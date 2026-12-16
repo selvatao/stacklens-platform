@@ -84,6 +84,9 @@ interface AlertData {
   status: "active" | "resolved";
 }
 
+// The Error Simulation card needs the POS demo backend, which is not deployed.
+const SHOW_ERROR_SIMULATION = false;
+
 export default function Realtime() {
   const { toast } = useToast(); // Initialize toast
   const isAuthenticated = authManager.isAuthenticated();
@@ -428,7 +431,9 @@ export default function Realtime() {
         {/* Live log tail from /api/ingest/logs sources */}
         <LiveLogs />
 
-        {/* Error Simulation Card */}
+        {/* Error Simulation Card: hidden. It forwards to the old POS demo backend,
+            which isn't deployed. Set SHOW_ERROR_SIMULATION to true to bring it back. */}
+        {SHOW_ERROR_SIMULATION && (
         <Card className="border-l-4 border-l-purple-500 bg-gradient-to-br from-purple-50/50 to-indigo-50/50 dark:from-purple-950/20 dark:to-indigo-950/20">
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center space-x-2">
@@ -477,6 +482,7 @@ export default function Realtime() {
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* Health Status */}
         <Card className="border-l-4 border-l-blue-500">
