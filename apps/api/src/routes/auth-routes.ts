@@ -128,7 +128,8 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
 
         // TODO: Send email with reset token
         // For now, return token in response (in production, this should be sent via email)
-        console.log(`Password reset token for user ${result.userId}: ${result.token}`);
+        // Never log the reset token: anyone who reads the logs could reset this user's password.
+        console.log(`Password reset token created for user ${result.userId}`);
 
         res.json({
             message: 'Password reset token generated',

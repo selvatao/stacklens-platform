@@ -293,8 +293,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/auth/register", async (req, res) => {
     try {
+      // Never log the body itself: it holds the password.
       console.log("🔐 Registration attempt:", JSON.stringify({
-        body: req.body,
         hasUsername: !!req.body?.username,
         hasEmail: !!req.body?.email,
         hasPassword: !!req.body?.password
@@ -481,7 +481,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/auth/firebase", async (req, res) => {
     try {
       const { idToken } = req.body;
-      console.log(`[DEBUG] POST /api/auth/firebase received token: '${idToken}'`);
+      console.log(`[DEBUG] POST /api/auth/firebase received ${idToken ? "a token" : "no token"}`);
 
       if (!idToken) {
         console.log('[DEBUG] No idToken provided');
