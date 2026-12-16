@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -1219,12 +1220,14 @@ export default function AnalysisHistoryPage() {
                     <th className="py-3 px-4 font-medium text-muted-foreground min-w-[200px] max-w-[300px]">
                       File Name
                     </th>
+                    {SHOW_KIOSK_FEATURES && (<>
                     <th className="py-3 px-4 font-medium text-muted-foreground min-w-[120px]">
                       Store
                     </th>
                     <th className="py-3 px-4 font-medium text-muted-foreground min-w-[120px]">
                       Kiosk
                     </th>
+                    </>)}
                     <th className="py-3 px-4 font-medium text-muted-foreground">
                       Progress
                     </th>
@@ -1285,6 +1288,7 @@ export default function AnalysisHistoryPage() {
                           </span>
                         </div>
                       </td>
+                      {SHOW_KIOSK_FEATURES && (<>
                       <td className="py-4 px-4 min-w-[120px]">
                         <div className="flex items-center space-x-2">
                           {analysis.storeNumber ? (
@@ -1313,6 +1317,7 @@ export default function AnalysisHistoryPage() {
                           )}
                         </div>
                       </td>
+                      </>)}
                       <td className="py-4 px-4">
                         <div className="w-32">
                           <ProgressBar

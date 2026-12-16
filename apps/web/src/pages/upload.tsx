@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import { useState, useCallback, useEffect } from "react";
 import { useDropzone } from "react-dropzone";
 import { useLocation } from "wouter";
@@ -185,6 +186,9 @@ export default function UploadPage() {
       });
     }
   };
+
+  // Store and kiosk are only asked for (and required) when kiosk features are on.
+  const missingStoreKiosk = SHOW_KIOSK_FEATURES && (!selectedStore || !selectedKiosk);
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const newFiles = acceptedFiles.map((file) => ({
@@ -444,7 +448,8 @@ export default function UploadPage() {
       title="Upload Files"
       subtitle="Upload log files for AI-powered analysis"
     >
-      {/* Store/Kiosk Selection */}
+      {/* Store/Kiosk Selection (only when kiosk features are on) */}
+      {SHOW_KIOSK_FEATURES && (
       <Card className="mb-6">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -514,7 +519,7 @@ export default function UploadPage() {
             </div>
           </div>
 
-          {!selectedStore || !selectedKiosk ? (
+          {missingStoreKiosk ? (
             <Alert className="mt-4">
               <Monitor className="h-4 w-4" />
               <AlertDescription>
@@ -531,6 +536,7 @@ export default function UploadPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Upload Area */}
       <Card>
@@ -541,7 +547,7 @@ export default function UploadPage() {
           <div
             {...getRootProps()}
             className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
-              !selectedStore || !selectedKiosk
+              missingStoreKiosk
                 ? "cursor-not-allowed opacity-50"
                 : "cursor-pointer"
             } ${
@@ -550,10 +556,10 @@ export default function UploadPage() {
                 : "border-muted-foreground/25 hover:border-primary/50"
             }`}
           >
-            <input {...getInputProps()} disabled={!selectedStore || !selectedKiosk} />
+            <input {...getInputProps()} disabled={missingStoreKiosk} />
             <Upload className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
             <p className="text-lg font-medium mb-2">
-              {!selectedStore || !selectedKiosk
+              {missingStoreKiosk
                 ? "Select store and kiosk above to enable upload"
                 : isDragActive
                 ? "Drop files here"
@@ -575,8 +581,7 @@ export default function UploadPage() {
                   onClick={handleUploadAll}
                   disabled={
                     files.every((f) => f.status !== "pending") ||
-                    !selectedStore ||
-                    !selectedKiosk
+                    missingStoreKiosk
                   }
                 >
                   Upload All
@@ -626,8 +631,7 @@ export default function UploadPage() {
                             onClick={() => handleUpload(uploadFile)}
                             disabled={
                               uploadMutation.isPending ||
-                              !selectedStore ||
-                              !selectedKiosk
+                              missingStoreKiosk
                             }
                           >
                             Upload

@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { 
@@ -452,7 +453,7 @@ export default function KPIDashboard() {
           "border-green-500/50 bg-green-500/5"
         )}>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Alert to Store Impact Ratio</CardTitle>
+            <CardTitle className="text-sm font-medium">{SHOW_KIOSK_FEATURES ? "Alert to Store Impact Ratio" : "Error Rate"}</CardTitle>
             <AlertTriangle className={cn(
               "h-4 w-4",
               currentErrorRate > 5 ? "text-red-500" : 
@@ -583,7 +584,7 @@ export default function KPIDashboard() {
         </TabsList>
         
         <TabsContent value="system" className="space-y-4">
-          <KioskHealthGrid />
+          {SHOW_KIOSK_FEATURES && <KioskHealthGrid />}
           
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
             {/* Error Trend Chart */}
@@ -710,7 +711,7 @@ export default function KPIDashboard() {
         </TabsContent>
 
         <TabsContent value="trends" className="space-y-6">
-          <AffectedStoresTrend timeRange={timeRange} />
+          {SHOW_KIOSK_FEATURES && <AffectedStoresTrend timeRange={timeRange} />}
           <EnhancedTrendsAnalysis timeframe={timeRange} isActive={true} />
         </TabsContent>
       </Tabs>

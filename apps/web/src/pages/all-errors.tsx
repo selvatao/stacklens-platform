@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -687,6 +688,7 @@ export default function AllErrors() {
               </div>
             )}
 
+            {SHOW_KIOSK_FEATURES && (<>
             <div className="space-y-1.5">
               <label className="text-sm font-medium text-muted-foreground">Store</label>
               <MultiSelectDropdown
@@ -729,6 +731,7 @@ export default function AllErrors() {
                 disabled={storeFilter.length === 0}
               />
             </div>
+            </>)}
 
             <div className="space-y-1.5">
               <label className="text-sm font-medium text-muted-foreground">File Name</label>

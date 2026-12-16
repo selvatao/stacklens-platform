@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import React, { useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -176,9 +177,9 @@ export const EnhancedTrendsAnalysis: React.FC<{ isActive?: boolean; timeframe?: 
       </Card>
 
       <Tabs defaultValue="ai" className="space-y-4">
-        <TabsList className="grid grid-cols-4 w-full md:w-[600px] bg-muted/50 p-1">
+        <TabsList className={`grid ${SHOW_KIOSK_FEATURES ? "grid-cols-4" : "grid-cols-3"} w-full md:w-[600px] bg-muted/50 p-1`}>
           <TabsTrigger value="ai" className="data-[state=active]:bg-background">AI & Detection</TabsTrigger>
-          <TabsTrigger value="stores" className="data-[state=active]:bg-background">Stores & Kiosks</TabsTrigger>
+          {SHOW_KIOSK_FEATURES && <TabsTrigger value="stores" className="data-[state=active]:bg-background">Stores & Kiosks</TabsTrigger>}
           <TabsTrigger value="patterns" className="data-[state=active]:bg-background">Error Patterns</TabsTrigger>
           <TabsTrigger value="resolution" className="data-[state=active]:bg-background">Resolution</TabsTrigger>
         </TabsList>

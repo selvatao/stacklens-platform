@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import React, { Suspense, lazy } from "react";
 import { Loader2 } from "lucide-react";
 
@@ -21,12 +22,16 @@ const LoadingCard = () => (
 const BusinessKpiAnalysis: React.FC<BusinessKpiAnalysisProps> = ({ timeframe }) => {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-      <Suspense fallback={<LoadingCard />}>
-        <KpiStores timeframe={timeframe} />
-      </Suspense>
-      <Suspense fallback={<LoadingCard />}>
-        <KpiKiosks timeframe={timeframe} />
-      </Suspense>
+      {SHOW_KIOSK_FEATURES && (
+        <>
+          <Suspense fallback={<LoadingCard />}>
+            <KpiStores timeframe={timeframe} />
+          </Suspense>
+          <Suspense fallback={<LoadingCard />}>
+            <KpiKiosks timeframe={timeframe} />
+          </Suspense>
+        </>
+      )}
       <Suspense fallback={<LoadingCard />}>
         <KpiErrors timeframe={timeframe} />
       </Suspense>

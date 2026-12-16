@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import {
   Table,
   TableBody,
@@ -51,7 +52,7 @@ export default function ErrorTable({
   showLineNumbers = true,
   showTimestamp = true,
   showFileName = false,
-  showStoreKiosk = true,
+  showStoreKiosk = SHOW_KIOSK_FEATURES,
   fileName,
 }: ErrorTableProps) {
   const getSeverityColor = (severity: string) => {

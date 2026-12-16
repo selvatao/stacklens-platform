@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -381,7 +382,7 @@ export default function SettingsPage() {
       subtitle="Manage your account and notification preferences"
     >
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className={`grid w-full ${isAdmin ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            <TabsList className={`grid w-full ${isAdmin && SHOW_KIOSK_FEATURES ? 'grid-cols-4' : 'grid-cols-3'}`}>
               <TabsTrigger value="profile" className="flex items-center space-x-2">
                 <User className="h-4 w-4" />
                 <span>Profile</span>
@@ -394,7 +395,7 @@ export default function SettingsPage() {
                 <Shield className="h-4 w-4" />
                 <span>Security</span>
               </TabsTrigger>
-              {isAdmin && (
+              {isAdmin && SHOW_KIOSK_FEATURES && (
                 <TabsTrigger value="stores" className="flex items-center space-x-2">
                   <Store className="h-4 w-4" />
                   <span>Stores & Kiosks</span>

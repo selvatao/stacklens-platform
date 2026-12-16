@@ -1,3 +1,4 @@
+import { SHOW_KIOSK_FEATURES } from "@/lib/features";
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ import {
   Database,
   Cable,
   BarChart3,
+  Layers,
 } from "lucide-react";
 import { useLayout } from "@/contexts/layout-context";
 import {
@@ -65,10 +67,11 @@ const primaryNavigation = [
 
 const secondaryNavigation = [
   // { name: "Predictive Insights", href: "/predictive-insights", icon: Brain },
+  { name: "Incidents", href: "/incidents", icon: Layers },
   { name: "Training Upload", href: "/training-upload", icon: Database },
   { name: "Integration Sync", href: "/integration-sync", icon: Cable },
   { name: "AI Response Quality", href: "/ai-response-quality", icon: BarChart3 },
-  { name: "Add Store & Kiosk", href: "/store-kiosk-management", icon: Shield },
+  ...(SHOW_KIOSK_FEATURES ? [{ name: "Add Store & Kiosk", href: "/store-kiosk-management", icon: Shield }] : []),
   { name: "Reports", href: "/reports", icon: FileText },
   { name: "Settings", href: "/settings", icon: Settings },
 ];
