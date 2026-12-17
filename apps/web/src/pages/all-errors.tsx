@@ -961,6 +961,7 @@ export default function AllErrors() {
                 onViewDetails={handleViewDetails}
                 onGenerateSuggestion={handleGenerateSuggestion}
                 showLineNumbers={true}
+                lineNumberLabel="Error #"
                 showTimestamp={true}
                 showFileName={true}
               />

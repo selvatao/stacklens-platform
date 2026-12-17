@@ -39,6 +39,9 @@ interface ErrorTableProps {
   onViewDetails: (error: ErrorLog) => void;
   onGenerateSuggestion: (error: ErrorLog) => void;
   showLineNumbers?: boolean;
+  /** Header for the number column: "Line" for one uploaded file; "Error #" where live sources mix in, since
+   *  there each source numbers its own errors and the number is not a line in any file. */
+  lineNumberLabel?: string;
   showTimestamp?: boolean;
   showFileName?: boolean;
   showStoreKiosk?: boolean;
@@ -50,6 +53,7 @@ export default function ErrorTable({
   onViewDetails,
   onGenerateSuggestion,
   showLineNumbers = true,
+  lineNumberLabel = "Line",
   showTimestamp = true,
   showFileName = false,
   showStoreKiosk = SHOW_KIOSK_FEATURES,
@@ -104,7 +108,7 @@ export default function ErrorTable({
       <Table>
         <TableHeader>
           <TableRow>
-            {showLineNumbers && <TableHead>Line</TableHead>}
+            {showLineNumbers && <TableHead className="whitespace-nowrap">{lineNumberLabel}</TableHead>}
             {showTimestamp && <TableHead>Timestamp</TableHead>}
             {showFileName && <TableHead>File</TableHead>}
             {showStoreKiosk && <TableHead>Store</TableHead>}
