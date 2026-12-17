@@ -1,7 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { CheckCircle2, Mail, Send, XCircle } from "lucide-react";
 import { authenticatedRequest } from "@/lib/auth";
@@ -52,8 +51,8 @@ export function EmailAlerts() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-4">
-          <div>
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
               <Mail className="h-5 w-5" /> Email alerts
             </CardTitle>
@@ -63,12 +62,15 @@ export function EmailAlerts() {
             </CardDescription>
           </div>
           {status && (
-            <Badge
-              variant={status.configured ? "default" : "outline"}
-              className={status.configured ? "bg-green-100 text-green-800 hover:bg-green-100" : ""}
+            <span
+              title="Status only: email is set on the server's environment"
+              className={`inline-flex shrink-0 cursor-default select-none items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium ${
+                status.configured ? "bg-green-100 text-green-800" : "bg-muted text-muted-foreground"
+              }`}
             >
-              {status.configured ? "Set up" : "Not set up"}
-            </Badge>
+              {status.configured ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+              {status.configured ? "Configured" : "Not configured"}
+            </span>
           )}
         </div>
       </CardHeader>
