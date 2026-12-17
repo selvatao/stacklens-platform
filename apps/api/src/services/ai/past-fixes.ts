@@ -2,7 +2,9 @@
  * What fixed this kind of error before, so people (and the AI) start from a fix that worked here.
  *
  * Two sources:
- *  - people: earlier occurrences of the same error that someone marked resolved, with their note
+ *  - people: earlier occurrences of the same error that someone marked resolved, with their note. Notes copied
+ *    from resolving a whole incident are left out: they say what fixed the incident, which is often another
+ *    error in it (a disk-full fix on a gateway timeout that just happened at the same time).
  *  - auto-heal: runbook actions that StackLens verified stopped this error
  *
  * "The same error" means the same fingerprint (service + type + message shape, for errors from log sources),
@@ -39,6 +41,13 @@ function iso(v: unknown): string | undefined {
   return isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
+/** Start of the note an error gets when its incident is resolved; such notes are about the incident, not the error. */
+export const INCIDENT_NOTE_PREFIX = "Resolved with incident #";
+
+export function incidentResolutionNote(incidentId: number, text: string): string {
+  return `${INCIDENT_NOTE_PREFIX}${incidentId}: ${text}`;
+}
+
 /** Rows that count as "the same error" as cur, written as a SQL condition on e (candidate) and cur. */
 const SAME_ERROR = `(
   (cur.fingerprint IS NOT NULL AND e.fingerprint = cur.fingerprint)
@@ -54,9 +63,10 @@ export async function findPastFixes(errorId: number): Promise<PastFix[]> {
            JOIN error_logs e ON e.id <> cur.id AND ${SAME_ERROR}
            LEFT JOIN users u ON u.id = e.resolved_by
           WHERE cur.id = $1 AND e.resolved IS TRUE AND COALESCE(btrim(e.resolution_note), '') <> ''
+            AND e.resolution_note NOT LIKE $2
           ORDER BY e.resolved_at DESC NULLS LAST
           LIMIT ${MAX_PERSON}`,
-        [errorId],
+        [errorId, `${INCIDENT_NOTE_PREFIX}%`],
       ),
       pool.query(
         `SELECT a.id, a.error_log_id, a.runbook_name, a.action, a.target, a.path, a.verified_at

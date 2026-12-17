@@ -25,3 +25,28 @@ test("automatic analysis can be turned off with a daily limit of 0", () => {
     else process.env.AUTO_ANALYZE_PER_DAY = before;
   }
 });
+
+test("past fixes leave out notes copied from resolving a whole incident", async () => {
+  const { pool } = await import("../../database/db.js");
+  const { findPastFixes, incidentResolutionNote, INCIDENT_NOTE_PREFIX } = await import("./past-fixes.js");
+  const note = incidentResolutionNote(1, "extended the storage space");
+  assert.ok(note.startsWith(INCIDENT_NOTE_PREFIX));
+  // A real LIKE check on the pattern the query is given, so the SQL and the note format stay in step.
+  const like = (text: string, pattern: string) => new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*")}$`).test(text);
+  const people = [
+    { id: 11, resolution_note: note, resolved_at: null, username: "devadmin" },
+    { id: 12, resolution_note: "Raised the gateway timeout to 45s", resolved_at: null, username: "devadmin" },
+  ];
+  const realQuery = pool.query.bind(pool);
+  (pool as any).query = async (sql: string, args: unknown[]) => {
+    if (/FROM heal_actions|JOIN heal_actions/.test(sql)) return { rows: [] };
+    assert.match(sql, /NOT LIKE \$2/);
+    return { rows: people.filter((r) => !like(r.resolution_note, String(args[1]))) };
+  };
+  try {
+    const fixes = await findPastFixes(5);
+    assert.deepEqual(fixes.map((f) => f.note), ["Raised the gateway timeout to 45s"]);
+  } finally {
+    (pool as any).query = realQuery;
+  }
+});

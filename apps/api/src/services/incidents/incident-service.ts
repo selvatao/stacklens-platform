@@ -15,6 +15,7 @@
  * The AI explanation (first failure vs knock-on effects vs unrelated) runs only when someone asks for it,
  * and is saved; see explainIncident.
  */
+import { incidentResolutionNote } from "../ai/past-fixes.js";
 import { pool } from "../../database/db.js";
 import { aiService } from "../ai-service.js";
 import { findRiskyCommands } from "../ai/suggestion-checks.js";
@@ -329,7 +330,7 @@ export async function resolveIncident(id: number, userId: number | undefined, no
   await pool.query(
     `UPDATE error_logs SET resolved = TRUE, resolved_at = $3, resolved_by = $2, resolution_note = $4
       WHERE resolved IS NOT TRUE AND id IN (SELECT error_log_id FROM log_incident_errors WHERE incident_id = $1)`,
-    [id, userId ?? null, new Date(), `Resolved with incident #${id}: ${text}`],
+    [id, userId ?? null, new Date(), incidentResolutionNote(id, text)],
   );
   import("./incident-alerts.js")
     .then(({ alertIncidentClosed }) => alertIncidentClosed(id, "resolved"))
