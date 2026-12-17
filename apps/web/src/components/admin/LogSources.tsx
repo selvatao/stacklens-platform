@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Copy, KeyRound, Plus, RadioTower, Trash2, X } from "lucide-react";
 import { authenticatedRequest } from "@/lib/auth";
 import { useToast } from "@/hooks/use-toast";
+import { IntakeQueue } from "./IntakeQueue";
 
 type Kind = "cloudwatch" | "fluentbit" | "generic";
 type MinLevel = "warning" | "error" | "critical";
@@ -284,6 +285,8 @@ export function LogSources() {
             <Copy className="h-3.5 w-3.5" />
           </Button>
         </div>
+
+        <IntakeQueue />
 
         {issued && (
           <Alert className="border-amber-300 bg-amber-50 dark:bg-amber-950/20">
