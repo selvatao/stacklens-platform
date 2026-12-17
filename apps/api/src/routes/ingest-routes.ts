@@ -6,7 +6,8 @@ import {
   createSource,
   deleteSource,
   findSourceByToken,
-  ingest,
+  admitBatch,
+  processBatch,
   IngestError,
   listSources,
   DEFAULT_RETENTION_DAYS,
@@ -18,6 +19,7 @@ import {
   updateSource,
 } from "../services/ingest/ingest-service.js";
 import { runRetention } from "../services/ingest/retention.js";
+import { enqueueBatch, ingestQueueStats, retryFailedBatches } from "../services/ingest/ingest-queue.js";
 import { matches, recent, subscribe, type LiveLevel, type LiveLine, type TailFilter } from "../services/ingest/live-tail.js";
 
 /**
@@ -66,7 +68,27 @@ router.post(
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === "string" ? req.body : "");
       const decoded = decodeBody(raw, req.get("content-type") || "");
       requestId = requestId ?? decoded.firehoseRequestId;
-      const result = await ingest(source, decoded);
+      admitBatch(source, decoded.events.length);
+
+      // With a queue: saved to Redis first, processed by the worker; the sender gets 202 straight away.
+      // Firehose only accepts 200. If Redis is down, fall through and process here as before.
+      if (decoded.events.length > 0) {
+        const jobId = await enqueueBatch(source, decoded).catch((err) => {
+          console.warn(`[ingest] ${source.name}: queue unavailable, processing in the request:`, err?.message);
+          return null;
+        });
+        if (jobId !== null) {
+          return reply(res, requestId ? 200 : 202, requestId, {
+            ok: true,
+            queued: true,
+            format: decoded.format,
+            received: decoded.events.length,
+            controlMessages: decoded.controlMessages,
+          });
+        }
+      }
+
+      const result = await processBatch(source, decoded);
       return reply(res, 200, requestId, { ok: true, format: decoded.format, ...result });
     } catch (err: any) {
       const status = err instanceof IngestError ? err.status : err instanceof DecodeError ? 400 : 500;
@@ -155,6 +177,24 @@ router.patch("/sources/:id", ...admin, async (req, res) => {
 router.post("/sources/:id/rotate", ...admin, async (req, res) => {
   try {
     res.json({ ...(await rotateToken(idParam(req))), endpoint: endpointUrl(req) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Intake queue: whether it is on, and how many batches wait, run, or failed.
+router.get("/queue", ...admin, async (_req, res) => {
+  try {
+    res.json(await ingestQueueStats());
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Puts failed batches back in the queue.
+router.post("/queue/retry-failed", ...admin, async (_req, res) => {
+  try {
+    res.json({ retried: await retryFailedBatches() });
   } catch (err) {
     fail(res, err);
   }

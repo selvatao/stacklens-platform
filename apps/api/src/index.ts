@@ -298,6 +298,14 @@ app.use((req: any, res: any, next: any) => {
       log(`serving on ${host}:${port}`);
     });
 
+    // Log intake queue (BullMQ on Redis), when REDIS_URL is set; otherwise batches are processed in the request.
+    try {
+      const { startIngestQueue } = await import("./services/ingest/ingest-queue.js");
+      startIngestQueue();
+    } catch (err) {
+      console.warn("⚠️ Ingest queue not started, processing logs in the request:", err);
+    }
+
     // Deletes errors from log sources once they pass each source's retention limit (hourly).
     try {
       const { startRetentionJob } = await import("./services/ingest/retention.js");

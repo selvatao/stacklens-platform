@@ -172,6 +172,11 @@ export async function findSourceByToken(token: string): Promise<IngestSource | n
   return rows[0] ?? null;
 }
 
+export async function findSourceById(id: number): Promise<IngestSource | null> {
+  const { rows } = await pool.query(`SELECT ${COLUMNS} FROM ingest_sources WHERE id = $1`, [id]);
+  return rows[0] ?? null;
+}
+
 export async function recordSourceError(id: number, message: string) {
   await pool.query(`UPDATE ingest_sources SET last_error = $2 WHERE id = $1`, [id, message.slice(0, 500)]).catch(() => {});
 }
@@ -269,14 +274,26 @@ async function recordOccurrences(updates: { id: number; add: number; fingerprint
   );
 }
 
-/** Classifies a decoded batch, stores the errors and pushes them to the live feed. */
-export async function ingest(source: IngestSource, body: DecodedBody): Promise<IngestResult> {
-  const events = body.events;
-  if (events.length > MAX_EVENTS_PER_REQUEST) {
+/**
+ * The checks made when a batch arrives, before it is queued or processed: size and per-source rate.
+ * Throws IngestError (413/429) so the sender is told straight away, not after a queued job fails.
+ */
+export function admitBatch(source: IngestSource, eventCount: number) {
+  if (eventCount > MAX_EVENTS_PER_REQUEST) {
     throw new IngestError(413, `Too many events in one request (max ${MAX_EVENTS_PER_REQUEST})`);
   }
-  checkRate(source.id, events.length);
+  checkRate(source.id, eventCount);
+}
 
+/** Admits and processes a batch in this request (used when no queue is set up). */
+export async function ingest(source: IngestSource, body: DecodedBody): Promise<IngestResult> {
+  admitBatch(source, body.events.length);
+  return processBatch(source, body);
+}
+
+/** Classifies an admitted batch, stores the errors and pushes them to the live feed. */
+export async function processBatch(source: IngestSource, body: DecodedBody): Promise<IngestResult> {
+  const events = body.events;
   const parser = await getParser();
   const classified: { index: number; error: ClassifiedError }[] = [];
   events.forEach((ev, i) => {
