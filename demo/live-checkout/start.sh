@@ -49,13 +49,13 @@ echo "  orders-db    (Postgres 16, demo only: no password, not reachable from ou
 # Wait for Postgres, so the demo does not open with a connection error.
 for _ in $(seq 1 30); do docker exec orders-db pg_isready -q -U postgres 2>/dev/null && break; sleep 1; done
 
-docker run -d --name checkout-app --restart unless-stopped --network stacklens-demo "${LABELS[@]}" "${LOGS[@]}" \
+docker run -d --init --name checkout-app --restart unless-stopped --network stacklens-demo "${LABELS[@]}" "${LOGS[@]}" \
   -e ROUND_SECONDS="${ROUND_SECONDS:-5}" -v "$DIR/checkout-app.js:/app/checkout-app.js:ro" \
   node:22-alpine node /app/checkout-app.js >/dev/null
 echo "  checkout-app (one round every ${ROUND_SECONDS:-5}s)"
 
 if [[ "${STACKLENS_RUNNER_TOKEN:-}" == slr_* ]]; then
-  docker run -d --name heal-runner --restart unless-stopped "${LABELS[@]}" -v /var/run/docker.sock:/var/run/docker.sock \
+  docker run -d --init --name heal-runner --restart unless-stopped "${LABELS[@]}" -v /var/run/docker.sock:/var/run/docker.sock \
     -e STACKLENS_URL="$runner_url" -e STACKLENS_RUNNER_TOKEN -e HEAL_ALLOWED_CONTAINERS=checkout-app,orders-db \
     node:22-alpine sh -c 'wget -qO /heal-runner.mjs "$STACKLENS_URL/api/heal/runner.mjs" && node /heal-runner.mjs' >/dev/null
   echo "  heal-runner  → $runner_url (may act on checkout-app, orders-db)"
