@@ -1,5 +1,6 @@
 import type { RawEvent } from "./decode.js";
 import { redact } from "./redact.js";
+import { parseStackTrace } from "@shared/stack-trace";
 
 /** The parts of LogParser this module needs (kept narrow so tests can pass a stub). */
 export interface LineParser {
@@ -70,7 +71,10 @@ export function classify(ev: RawEvent, parser: LineParser, minLevel: MinLevel): 
   const head = parsed && !parsed.pattern ? headline(text) : undefined;
   const headType = head && head !== text ? parser.parseLogFile(`ERROR ${head}`, "stream")[0]?.errorType : undefined;
   const errorType = special?.[2] ?? headType ?? parsed?.errorType ?? "General";
-  const message = clip(redact((parsed?.message || text).trim()), MAX_MESSAGE);
+  // With a stack trace, the message is its headline ("Error: Checkout failed …"), not the raw JSON or the
+  // whole trace; the trace stays in fullText and is shown frame by frame in the error details.
+  const trace = parsed?.pattern ? null : parseStackTrace(text);
+  const message = clip(redact((trace?.headline || parsed?.message || text).trim()), MAX_MESSAGE);
   const context = [
     ev.service,
     ev.logGroup && ev.logStream ? `${ev.logGroup} ${ev.logStream}` : ev.logGroup,

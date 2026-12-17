@@ -36,6 +36,7 @@ import { HealPanel } from "@/components/admin/AutoHeal";
 import { PastFixesPanel } from "@/components/past-fixes-panel";
 import { IncidentLink } from "@/components/incident-link";
 import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
+import { StackTraceView } from "@/components/stack-trace-view";
 
 interface ErrorLog {
   id: number;
@@ -287,6 +288,7 @@ export default function AISuggestionModal({
                       error.message ||
                       "No error message available"}
                   </div>
+                  <StackTraceView text={error.fullText} />
                 </div>
               </div>
             </CardContent>

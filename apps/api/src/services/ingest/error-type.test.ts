@@ -30,6 +30,9 @@ test("the real Lambda line format, decoded from CloudWatch, is not typed IO", ()
   const c = classify({ ...ev, service: "stacklens-test" }, parser, "error");
   assert.equal(c?.severity, "high");
   assert.notEqual(c?.errorType, "IO");
+  // The message is the error's headline, not the raw JSON; the trace stays in the full text.
+  assert.equal(c?.message, "Error: Checkout failed: card processor unavailable");
+  assert.match(c?.fullText ?? "", /at Runtime\.handler \(file:\/\/\/var\/task\/index\.mjs:5:25\)/);
 });
 
 test("multi-line stack traces are typed by the lines before the first frame", () => {

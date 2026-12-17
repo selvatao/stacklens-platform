@@ -7,6 +7,7 @@
  *
  * Everything here is best effort: a failed lookup leaves that part out rather than failing the suggestion.
  */
+import { parseStackTrace, stackForPrompt } from "@shared/stack-trace";
 import { pool } from "../../database/db.js";
 import { linesBefore } from "../ingest/live-tail.js";
 import { ACTION_LABELS, matchingRunbooks } from "../heal/heal-service.js";
@@ -29,6 +30,8 @@ export interface ErrorContext {
   lastSeen?: string;
   nearbyLines: { time: string; level: string; message: string }[];
   runbooks: { name: string; action: string }[];
+  /** Top frames of the error's stack trace, when it has one, as prompt text. */
+  stack?: string;
 }
 
 function iso(value: unknown): string | undefined {
@@ -42,7 +45,7 @@ export async function buildErrorContext(errorId: number, message: string): Promi
 
   try {
     const { rows } = await pool.query(
-      `SELECT e.occurrences, e.created_at, e.last_seen_at, e.fingerprint, e.service, s.name AS source_name, s.kind AS source_kind
+      `SELECT e.occurrences, e.full_text, e.created_at, e.last_seen_at, e.fingerprint, e.service, s.name AS source_name, s.kind AS source_kind
          FROM error_logs e LEFT JOIN ingest_sources s ON s.log_file_id = e.file_id
         WHERE e.id = $1`,
       [errorId],
@@ -50,6 +53,7 @@ export async function buildErrorContext(errorId: number, message: string): Promi
     const row = rows[0];
     if (row) {
       ctx.occurrences = Number(row.occurrences) || 1;
+      ctx.stack = stackForPrompt(parseStackTrace(row.full_text)) || undefined;
       ctx.firstSeen = iso(row.created_at);
       ctx.lastSeen = iso(row.last_seen_at) ?? ctx.firstSeen;
       if (row.source_name) {
@@ -104,6 +108,7 @@ export function contextPrompt(ctx: ErrorContext): string {
         ctx.nearbyLines.map((l) => `[${l.time}] ${l.level.toUpperCase()} ${l.message}`).join("\n"),
     );
   }
+  if (ctx.stack) parts.push(ctx.stack);
   if (ctx.runbooks.length) {
     parts.push(
       `An approved auto-heal runbook already exists for this error in StackLens: ${ctx.runbooks.map((r) => `"${r.name}" (${r.action})`).join("; ")}. ` +

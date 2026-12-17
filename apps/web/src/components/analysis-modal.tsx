@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PastFixesPanel } from "@/components/past-fixes-panel";
+import { StackTraceView } from "@/components/stack-trace-view";
 import { IncidentLink } from "@/components/incident-link";
 import { contextSummary, usableSuggestion } from "@/lib/ai-suggestion";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -407,6 +408,8 @@ export default function AnalysisModal({
                   {formatFullText(currentError.fullText)}
                 </div>
               </div>
+
+              <StackTraceView text={currentError.fullText} />
             </CardContent>
           </Card>
 
