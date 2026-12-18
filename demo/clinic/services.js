@@ -1,7 +1,7 @@
 // Clinic check-in demo for StackLens: five small services that really call each other over HTTP, plus a
 // Postgres billing database. Plain Node, no packages. SERVICE picks which one this container runs.
 //
-//   front-desk              two reception desks; one patient check-in every ROUND_SECONDS
+//   front-desk              one reception desk; one patient check-in every ROUND_SECONDS
 //   checkin-api             the check-in flow: appointment → insurance → co-pay
 //   appointments            confirms the booked appointment
 //   insurance-verification  checks coverage and works out the co-pay
@@ -20,7 +20,7 @@ const net = require("net");
 
 const SERVICE = process.env.SERVICE;
 const PORT = 8080;
-const ROUND_MS = Number(process.env.ROUND_SECONDS || 5) * 1000;
+const ROUND_MS = Number(process.env.ROUND_SECONDS || 10) * 1000;
 const ts = () => new Date().toISOString();
 const log = (level, id, msg) => console.log(`${ts()} ${level.padEnd(5)} [${id}] ${msg}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -87,13 +87,13 @@ function pgQuery(host, sql) {
 
 // ---------- the services ----------
 const roles = {
-  // Two reception desks. Each check-in gets a fresh request ID and a synthetic encounter number.
+  // One reception desk. Each check-in gets a fresh request ID and a synthetic encounter number.
   "front-desk": async () => {
     let n = 20400 + Math.floor((Date.now() / 1000) % 500);
     await sleep(4000); // let the other services start
     for (;;) {
       n++;
-      const id = `CHK-${n}`, desk = (n % 2) + 1, encounter = `E-${n}`;
+      const id = `CHK-${n}`, desk = 1, encounter = `E-${n}`;
       log("INFO", id, `Desk ${desk}: patient checking in · encounter ${encounter}`);
       const r = await call("checkin-api", "/check-in", id, { desk, encounter }, 6000);
       if (r.status === 200) log("INFO", id, `Desk ${desk}: confirmation shown · co-pay $${r.data.copay} · ${r.ms} ms`);

@@ -35,7 +35,7 @@ Quick steps for presenting from this Mac. The full dialogue is in [clinic-demo.m
    ./break.sh outage
    ```
    This stops billing-db at once and jams billing's workers 20 s later. Wait about 10 seconds.
-2. **The call:** Maya says the co-pay screen went blank and asks whether she can try again. Sam tells her to hold off, and asks whether it's just her desk.
+2. **The call:** Maya says the co-pay screen went blank and asks whether she can try again. Sam tells her to hold off, and asks whether it's just one patient.
 3. **The service map:** show the README diagram and explain the five services.
 4. **Real-time:** check-ins are still arriving but ending in red lines.
 5. **Follow one failed check-in:**

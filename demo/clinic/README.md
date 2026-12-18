@@ -3,8 +3,8 @@
 A small, realistic healthcare stack for showing StackLens: five services that really call each other, a Postgres billing database, Fluent Bit shipping every container's logs to StackLens, and the auto-heal runner.
 
 ```
-Front desk (2 reception desks)
-        │  one check-in every 5 s
+Front desk (1 reception desk)
+        │  one check-in every 10 s
         ▼
    Check-in API ──────────────┬──────────────────────┐
         │                     │                      │

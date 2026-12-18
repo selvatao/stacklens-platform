@@ -23,13 +23,13 @@ A customer demo of StackLens, told as one call from a clinic's reception desk. I
 
 **Maya** "Sam, sorry, it's Maya at reception. I've got six people waiting, and the co-pay screen just went blank again. Can I try it one more time?"
 
-**Sam** "Hang on, Maya. Let's not charge anyone twice. Is it just your desk?"
+**Sam** "Hang on, Maya. Let's not charge anyone twice. Is it just this one patient?"
 
-**Maya** "No. Desk two just called me too. Same thing."
+**Maya** "No. The last few patients, all the same. Appointment's fine, insurance is fine, then nothing."
 
 **Sam** "Okay, that helps. Give me a minute. I'm looking now."
 
-> Maya's answer is the first piece of diagnosis: two desks means a shared system, not one screen.
+> Maya's answer is the first piece of diagnosis: every patient failing at the same point means a shared system, not one card or one patient.
 
 ## 2. What's behind the screen
 
@@ -39,7 +39,7 @@ A customer demo of StackLens, told as one call from a clinic's reception desk. I
 
 **Navigate** Real-time, source **Clinic-services**.
 
-**Sam** "Check-ins are still arriving, but they're ending in red, and the desks aren't getting a confirmation."
+**Sam** "Check-ins are still arriving, but they're ending in red, and the desk isn't getting a confirmation."
 
 **Navigate** Copy a request ID from a red line, for example `CHK-20931`, and type it into the filter box.
 
@@ -71,7 +71,7 @@ A customer demo of StackLens, told as one call from a clinic's reception desk. I
 
 **Maya** "Sam? Any news? The line's nearly out the door."
 
-**Sam** "It's the shared billing system, not your desks. Switch to the paper co-pay slip for now, and please don't retry any cards. I'll call you straight back."
+**Sam** "It's the shared billing system, not your desk. Switch to the paper co-pay slip for now, and please don't retry any cards. I'll call you straight back."
 
 ## 6. The fix that isn't enough
 

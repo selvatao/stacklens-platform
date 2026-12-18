@@ -51,7 +51,7 @@ for _ in $(seq 1 30); do docker exec billing-db pg_isready -q -U postgres 2>/dev
 
 for s in "${SERVICES[@]}"; do
   docker run -d --init --name "$s" --restart unless-stopped --network "$NET" "${LABELS[@]}" "${LOGS[@]}" \
-    -e SERVICE="$s" -e ROUND_SECONDS="${ROUND_SECONDS:-5}" -v "$DIR/services.js:/app/services.js:ro" \
+    -e SERVICE="$s" -e ROUND_SECONDS="${ROUND_SECONDS:-10}" -v "$DIR/services.js:/app/services.js:ro" \
     node:22-alpine node /app/services.js >/dev/null
   printf '  %-23s\n' "$s"
 done
@@ -64,4 +64,4 @@ if [[ "${STACKLENS_RUNNER_TOKEN:-}" == slr_* ]]; then
 else
   echo "  heal-runner             skipped (no STACKLENS_RUNNER_TOKEN)"
 fi
-echo "Done. One check-in every ${ROUND_SECONDS:-5}s. Break it with ./break.sh db|jam|outage|payer; ./break.sh reset puts it right."
+echo "Done. One check-in every ${ROUND_SECONDS:-10}s. Break it with ./break.sh db|jam|outage|payer; ./break.sh reset puts it right."
