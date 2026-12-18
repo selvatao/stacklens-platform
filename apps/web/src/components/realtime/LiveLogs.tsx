@@ -52,6 +52,25 @@ const ROW_STYLE: Partial<Record<Level, string>> = {
   fatal: "bg-red-100/80 dark:bg-red-950/40",
 };
 
+/**
+ * Adds lines to the list and keeps it in timestamp order. Lines reach StackLens in batches per service, so lines
+ * from different services in the same second often arrive out of order; sorting slots each one into place.
+ * When the list is full, the lines received longest ago are dropped (lowest seq), not the ones with the oldest
+ * timestamp, so a late batch with old timestamps is still shown. Lines with no valid time keep their arrival order.
+ */
+function mergeByTime(prev: LiveLine[], incoming: LiveLine[]): LiveLine[] {
+  let next = prev.concat(incoming);
+  if (next.length > MAX_LINES) {
+    const cutoff = next.map((l) => l.seq).sort((a, b) => b - a)[MAX_LINES - 1];
+    next = next.filter((l) => l.seq >= cutoff);
+  }
+  const t = (l: LiveLine) => {
+    const ms = Date.parse(l.time);
+    return isNaN(ms) ? Infinity : ms;
+  };
+  return next.sort((a, b) => t(a) - t(b) || a.seq - b.seq);
+}
+
 function timeOf(iso: string) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "--:--:--";
@@ -99,10 +118,7 @@ export default function LiveLogs() {
         return extra.length ? prev.concat(extra) : prev;
       });
       const target = pausedRef.current ? setHeld : setLines;
-      target((prev) => {
-        const next = prev.concat(incoming);
-        return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
-      });
+      target((prev) => mergeByTime(prev, incoming));
     };
 
     const run = async () => {
@@ -153,7 +169,7 @@ export default function LiveLogs() {
               }
               if (msg.type === "hello") {
                 setSources(msg.sources ?? []);
-                setLines(msg.lines ?? []);
+                setLines(mergeByTime([], msg.lines ?? []));
                 setHeld([]);
               } else if (msg.type === "lines") {
                 add(msg.lines ?? []);
@@ -199,10 +215,7 @@ export default function LiveLogs() {
   };
 
   const resume = () => {
-    setLines((prev) => {
-      const next = prev.concat(held);
-      return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
-    });
+    setLines((prev) => mergeByTime(prev, held));
     setHeld([]);
     setPaused(false);
     setFollowTail(true);
