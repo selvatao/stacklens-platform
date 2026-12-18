@@ -44,4 +44,4 @@ The outage has a built-in false recovery: once the workers jam, requests stop re
   - "Worker pool exhausted" → restart container `billing-service`
 - The runner is allowed to act on `billing-service` and `billing-db` only.
 
-The demo script is in [clinic-demo.md](clinic-demo.md).
+The demo script is in [clinic-demo.md](clinic-demo.md). For quick step-by-step presenting, use [manual-demo.md](manual-demo.md).
